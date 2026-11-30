@@ -5,10 +5,10 @@
 ## Responsibility
 - Charge automatically on `OrderCreated`; bounded retries (3 attempts, 1 s / 2 s backoff, 5 s timeout) then `PaymentFailed`.
 - Refund on `OrderCancelled` if charged; if the cancellation arrives first, record it and never charge (order-independent handling).
-- Embedded provider simulator with configurable failure rate / outage for the failure experiment.
+- Calls the separate `payment-simulator` container (configurable failure rate / outage). Contracts: `api/openapi/payment*.yaml`.
 
 ## Data (target)
-Schema `payment`: transactions, refunds, idempotency keys.
+Schema `payment`: transactions (charges and refunds), cancelled orders, outbox, processed events.
 
 ## Events (target)
 Consumes `OrderCreated`, `OrderCancelled`. Publishes `PaymentSucceeded`, `PaymentFailed`, `PaymentRefunded`.

@@ -1,17 +1,17 @@
 # catalog-service
 
-**Catalog & inventory**: garments, stock per boutique, temporary reservations.
+**Catalog & inventory**: items, variants (size, colour), stock, reservations.
 
 ## Responsibility
 - Browse items (public), manage catalog (admin).
-- Reserve stock synchronously for order-service (`POST /stock/reservations`, internal, timeout 2 s).
-- Commit reservation on `OrderPaid`, release it on `OrderCancelled`; unpaid reservations expire after 15 min (safety net, order times out at 10 min).
+- Reserve stock synchronously for order-service (`POST /internal/v1/stock/reservations`, all-or-nothing, idempotent by orderId).
+- Release the reservation exactly once on `OrderCancelled`. Contract: `api/openapi/catalog.yaml`.
 
 ## Data (target)
-Schema `catalog`: items, stock, reservations.
+Schema `catalog`: items, variants, reservations, reservation lines, processed events.
 
 ## Events (target)
-Consumes `OrderPaid`, `OrderCancelled`. Publishes nothing.
+Consumes `OrderCancelled`. Publishes nothing.
 
 ## Current status — iteration 1 (skeleton)
 | Endpoint | Purpose |

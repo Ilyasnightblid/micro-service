@@ -14,10 +14,10 @@ Customer cancellation allowed up to `READY_FOR_PICKUP`, then `409 ORDER_ALREADY_
 Transitions use optimistic locking (`WHERE state = ? AND version = ?`).
 
 ## Data (target)
-Schema `orders`: orders, order lines, state history, outbox, processed events, staff ↔ boutique mapping.
+Schema `orders`: orders, order lines, state history, outbox, processed events.
 
 ## Events (target)
-Publishes `OrderCreated`, `OrderPaid`, `OrderReady`, `OrderCancelled{reason}`.
+Publishes `OrderCreated`, `OrderAccepted`, `OrderReady`, `OrderCancelled{reason}`.
 Consumes `Payment*`, `CourierAssigned`, `Delivery*`.
 
 ## Current status — iteration 1 (skeleton)
