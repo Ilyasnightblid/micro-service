@@ -1,41 +1,56 @@
-import Fastify from 'fastify';
-import { randomUUID } from 'node:crypto';
-import { hostname } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { connectBroker, declareExchanges, declareQueue } from '@shop/common/broker';
+import { consume } from '@shop/common/consumer';
+import { createPool, databaseIsReachable, migrate } from '@shop/common/db';
+import { createApp, onShutdown, schemas } from '@shop/common/http';
+import { startOutboxRelay } from '@shop/common/relay';
+import { createPayments } from './payments.ts';
 
-const SERVICE = 'payment-service';
+const QUEUE = 'payment.events';
 const PORT = Number(process.env.PORT ?? 3000);
 
-const app = Fastify({
-  logger: { base: { service: SERVICE, instance: hostname() } },
-  // Correlation id: reuse a valid X-Correlation-Id from the caller, otherwise generate one.
-  requestIdHeader: false,
-  genReqId: (req) => {
-    const id = req.headers['x-correlation-id'];
-    return typeof id === 'string' && /^[\w.-]{1,64}$/.test(id) ? id : randomUUID();
+const pool = createPool(); // role payment_svc, schema `payment`
+const payments = createPayments(pool);
+
+let brokerReady = () => false;
+const app = createApp('payment-service', {
+  database: () => databaseIsReachable(pool),
+  broker: async () => brokerReady(),
+});
+
+// Read-only API (api/openapi/payment.yaml).
+app.get<{ Querystring: { orderId: string } }>(
+  '/api/v1/payments',
+  {
+    config: { roles: ['customer', 'admin'] },
+    schema: {
+      querystring: { type: 'object', required: ['orderId'], additionalProperties: false, properties: { orderId: schemas.uuid } },
+    },
   },
-  requestIdLogLabel: 'correlationId',
-});
+  async (req) => payments.listForOrder(req.query.orderId, req.caller),
+);
 
-// Echo the correlation id so a client error can be matched with the logs.
-app.addHook('onSend', async (req, reply) => {
-  reply.header('x-correlation-id', req.id);
-});
+// ---------- Start ----------
+await migrate(pool, 'payment', fileURLToPath(new URL('../migrations', import.meta.url)), (msg) => app.log.info({ migration: true }, msg));
 
-// Liveness: the process answers. Readiness: dependencies OK (DB/broker checks added later).
-app.get('/health/live', { logLevel: 'silent' }, async () => ({ status: 'up' }));
-app.get('/health/ready', { logLevel: 'silent' }, async () => ({ status: 'ready' }));
+const broker = await connectBroker(app.log);
+brokerReady = broker.isConnected;
+const relayChannel = await broker.connection.createConfirmChannel();
+await declareExchanges(relayChannel);
+const stopRelay = startOutboxRelay(pool, relayChannel, app.log);
 
-// Placeholder for the future public contract; X-Instance proves load balancing.
-app.get('/api/v1/payments', async (_req, reply) => {
-  reply.header('x-instance', hostname());
-  return { items: [] };
-});
+const consumerChannel = await broker.connection.createConfirmChannel();
+await declareQueue(consumerChannel, QUEUE, ['order.created', 'order.cancelled']);
+await consume(
+  consumerChannel,
+  QUEUE,
+  async (event) => {
+    if (event.type === 'OrderCreated') return payments.onOrderCreated(event, app.log);
+    if (event.type === 'OrderCancelled') return payments.onOrderCancelled(event, app.log);
+    app.log.warn({ type: event.type, eventId: event.eventId }, 'unexpected event type, ignored');
+  },
+  app.log,
+);
 
-const shutdown = async () => {
-  await app.close();
-  process.exit(0);
-};
-process.once('SIGTERM', shutdown);
-process.once('SIGINT', shutdown);
-
+onShutdown(app, async () => stopRelay(), () => broker.close(), () => pool.end());
 await app.listen({ host: '0.0.0.0', port: PORT });

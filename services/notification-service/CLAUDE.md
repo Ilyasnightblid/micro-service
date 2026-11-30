@@ -13,4 +13,5 @@ Stateless consumer of every customer-facing event. "Sends" an e-mail/SMS by writ
 - Metric `notifications_sent_total{event_type}`.
 
 ## Status
-Iteration 1: health only. Next (iteration 3): consumer.
+Iteration 3 done: consumer of the 11 business events, one JSON log line per notification.
+Shared code (HTTP app, DB, outbox relay, consumer with retry/DLQ, temporary DEV_AUTH) lives in `libs/common`: use it, do not copy it.

@@ -8,7 +8,19 @@ x-node-service: &node-service
     interval: 10s
     timeout: 3s
     retries: 3
-    start_period: 10s
+    start_period: 30s # migrations + broker connection at startup
+
+# Environment shared by the business services.
+x-service-env: &service-env
+  AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}@rabbitmq:5672
+  DEV_AUTH: ${DEV_AUTH:-false} # until Keycloak (iteration 4): X-Dev-User/X-Dev-Role headers
+  PGHOST: postgres
+  PGDATABASE: shop
+
+# Every business service waits for its dependencies to be healthy before starting.
+x-depends-on-data: &depends-on-data
+  postgres: { condition: service_healthy }
+  rabbitmq: { condition: service_healthy }
 
 # Routing is declared with Traefik labels on each service: Traefik discovers every replica through
 # the Docker provider and removes a replica failing /health/ready from the load balancer until it recovers.
@@ -60,19 +72,36 @@ services:
       retries: 10
     # Not published: reachable only by the services on the compose network.
 
+  # Topic exchange shop.events, one queue per consumer + retry queue + DLQ (declared by the services, api/asyncapi.yaml).
+  rabbitmq:
+    image: rabbitmq:${RABBITMQ_VERSION:-4.4.1-management-alpine}
+    restart: unless-stopped
+    hostname: rabbitmq # the data directory depends on the node name: keep it stable
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-shop}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    ports:
+      - "127.0.0.1:15672:15672" # management UI (DLQ inspection and replay): localhost only, use an SSH tunnel
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 20s
+
   order-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: order-service } }
     depends_on:
-      postgres: { condition: service_healthy }
+      <<: *depends-on-data
+      catalog-service: { condition: service_started }
     environment:
-      PGHOST: postgres
-      PGDATABASE: shop
+      <<: *service-env
       PGUSER: orders_svc
       PGPASSWORD: ${ORDERS_DB_PASSWORD:?set ORDERS_DB_PASSWORD in .env}
       CATALOG_URL: http://catalog-service:3000
-      CATALOG_STUB: ${CATALOG_STUB:-true}   # iteration 2 only: catalog has no reservation endpoint yet
-      DEV_AUTH: ${DEV_AUTH:-false}          # iteration 2 only: X-Dev-User/X-Dev-Role headers until Keycloak
     labels:
       traefik.enable: "true"
       traefik.http.routers.orders.rule: PathPrefix(`/api/v1/orders`)
@@ -85,6 +114,11 @@ services:
   catalog-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: catalog-service } }
+    depends_on: *depends-on-data
+    environment:
+      <<: *service-env
+      PGUSER: catalog_svc
+      PGPASSWORD: ${CATALOG_DB_PASSWORD:?set CATALOG_DB_PASSWORD in .env}
     labels:
       traefik.enable: "true"
       traefik.http.routers.items.rule: PathPrefix(`/api/v1/items`)
@@ -97,6 +131,14 @@ services:
   payment-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: payment-service } }
+    depends_on:
+      <<: *depends-on-data
+      payment-simulator: { condition: service_started }
+    environment:
+      <<: *service-env
+      PGUSER: payment_svc
+      PGPASSWORD: ${PAYMENT_DB_PASSWORD:?set PAYMENT_DB_PASSWORD in .env}
+      PROVIDER_URL: http://payment-simulator:3000
     labels:
       traefik.enable: "true"
       traefik.http.routers.payments.rule: PathPrefix(`/api/v1/payments`)
@@ -106,9 +148,30 @@ services:
       traefik.http.services.payment.loadbalancer.healthcheck.interval: 5s
       traefik.http.services.payment.loadbalancer.healthcheck.timeout: 2s
 
+  # Simulated external payment provider (not a business service). Failure injection for the experiments:
+  # FAILURE_RATE=0.5 docker compose up -d payment-simulator
+  payment-simulator:
+    <<: *node-service
+    build: { context: ., args: { SERVICE: payment-simulator } }
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    environment:
+      FAILURE_RATE: ${FAILURE_RATE:-0}
+      DECLINE_RATE: ${DECLINE_RATE:-0}
+      LATENCY_MS: ${LATENCY_MS:-50}
+      OUTAGE: ${OUTAGE:-false}
+
   delivery-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: delivery-service } }
+    depends_on: *depends-on-data
+    environment:
+      <<: *service-env
+      PGUSER: delivery_svc
+      PGPASSWORD: ${DELIVERY_DB_PASSWORD:?set DELIVERY_DB_PASSWORD in .env}
     labels:
       traefik.enable: "true"
       traefik.http.routers.deliveries.rule: PathPrefix(`/api/v1/deliveries`) || PathPrefix(`/api/v1/couriers`)
@@ -118,10 +181,15 @@ services:
       traefik.http.services.delivery.loadbalancer.healthcheck.interval: 5s
       traefik.http.services.delivery.loadbalancer.healthcheck.timeout: 2s
 
-  # Not routed: it only consumes events (from iteration 3).
+  # Not routed: it only consumes events.
   notification-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: notification-service } }
+    depends_on:
+      rabbitmq: { condition: service_healthy }
+    environment:
+      AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}@rabbitmq:5672
 
 volumes:
   pg_data:
+  rabbitmq_data:

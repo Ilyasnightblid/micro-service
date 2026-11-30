@@ -24,4 +24,5 @@ Items, variants (size, colour), stock and reservations. Not responsible for orde
 - No expiry of reservations: an unpaid order is cancelled by the payment flow, which releases the stock.
 
 ## Status
-Iteration 1: health + placeholder `GET /api/v1/items`. Next: migrations + seed data (demo variants), reservation endpoint.
+Iteration 3 done: migrations + demo data, public/admin item routes, reservation endpoint, release on OrderCancelled.
+Shared code (HTTP app, DB, outbox relay, consumer with retry/DLQ, temporary DEV_AUTH) lives in `libs/common`: use it, do not copy it.

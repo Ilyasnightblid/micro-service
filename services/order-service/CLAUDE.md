@@ -39,7 +39,6 @@ with `WHERE state = $current AND version = $version`. Every transition: history 
 - Scope: customer sees only `customer_id = token.sub` (else 404); staff and admin see all.
 
 ## Status
-Iteration 2 done: migrations, state machine + tests, HTTP API, outbox rows written (not published).
-Temporary switches to remove later: `DEV_AUTH` (src/auth.ts, replaced by JWT validation in iteration 4) and
-`CATALOG_STUB` (src/catalog.ts, removed when catalog implements the reservation endpoint in iteration 3).
-Next (iteration 3): outbox relay, consumers of Payment*/CourierAssigned/Delivery* events (reuse `nextState`).
+Iteration 3 done: outbox relay, consumer of Payment*/CourierAssigned/Delivery* (same `nextState`), stale events counted.
+Temporary: `DEV_AUTH` (libs/common/src/auth.ts) until Keycloak in iteration 4.
+Shared code (HTTP app, DB, outbox relay, consumer with retry/DLQ, temporary DEV_AUTH) lives in `libs/common`: use it, do not copy it.

@@ -2,7 +2,7 @@
 
 M2 microservices course, **Project 04 — Order and Delivery Coordination**. Usage context: a local clothing store
 (one shop, its own couriers, home delivery in the city). Deliverables in **English** (code, docs, contracts).
-Talk to the user in **French**. Each service and shared folder has its own `CLAUDE.md` with local rules: read it
+Talk to the user in **French**. Each service and shared folder has its own `CLAUDE.md` or README with local rules: read it
 before changing that folder.
 
 ## Sources of truth (in this order)
@@ -85,7 +85,8 @@ creation. `X-Correlation-Id` reused if valid (≤64 chars, `[\w.-]`), else gener
 
 ## Commands
 ```bash
-cd services/<svc> && npm install && npx tsc --noEmit   # local static check
+cd libs/common && npm ci && npm run build && npm test  # shared library first (services import its dist/)
+cd services/<svc> && npm ci && npm run typecheck && npm test   # local static check + unit tests
 docker compose config -q                              # validate compose (no daemon needed)
 docker compose up -d --build                          # on the server only
 ```
@@ -93,8 +94,8 @@ docker compose up -d --build                          # on the server only
 ## Roadmap
 1. ✅ Skeleton: Traefik + 5 services, health checks, restart, round-robin, correlation id (to verify on server)
 2. ✅ PostgreSQL (`infra/postgres`: schemas + roles) + order-service state machine and HTTP API
-3. RabbitMQ + outbox/consumers + business logic of payment, catalog, delivery, notification + payment-simulator
-4. Keycloak + `libs/common` (JWT, roles, ownership)
+3. ✅ RabbitMQ + outbox/consumers + business logic of payment, catalog, delivery, notification + payment-simulator
+4. Keycloak + JWT validation in `libs/common/src/auth.ts` (roles, ownership); remove `DEV_AUTH`
 5. Prometheus/Grafana + business metrics + autoheal
 6. Demo SPA
 7. CI → GHCR, TLS + sslip.io, deploy script, update/rollback, k6 experiments

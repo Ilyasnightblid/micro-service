@@ -1,0 +1,29 @@
+{
+  "name": "@shop/common",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Code shared by the Node.js services: HTTP app, errors, identity, PostgreSQL, RabbitMQ outbox and consumers",
+  "exports": {
+    "./*": {
+      "types": "./dist/*.d.ts",
+      "default": "./dist/*.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"src/**/*.test.ts\""
+  },
+  "dependencies": {
+    "amqplib": "2.4.3",
+    "fastify": "5.12.8",
+    "node-pg-migrate": "9.0.0",
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "@types/pg": "8.23.1",
+    "typescript": "5.9.3"
+  }
+}

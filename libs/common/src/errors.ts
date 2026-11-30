@@ -1,26 +1,14 @@
 // Error body of every service: {error: {code, message, correlationId, fields?}} (api/openapi/order.yaml).
 
-export type ErrorCode =
-  | 'VALIDATION_ERROR'
-  | 'UNAUTHORIZED'
-  | 'FORBIDDEN'
-  | 'NOT_FOUND'
-  | 'OUT_OF_STOCK'
-  | 'IDEMPOTENCY_KEY_REUSED'
-  | 'CATALOG_UNAVAILABLE'
-  | 'INVALID_TRANSITION'
-  | 'ORDER_ALREADY_ASSIGNED'
-  | 'ORDER_IN_DELIVERY'
-  | 'INTERNAL_ERROR';
-
 export type FieldError = { field: string; message: string };
 
+/** An error answered as-is to the client. `code` is one of the codes listed in the service's contract. */
 export class AppError extends Error {
   readonly statusCode: number;
-  readonly code: ErrorCode;
+  readonly code: string;
   readonly fields: FieldError[] | undefined;
 
-  constructor(statusCode: number, code: ErrorCode, message: string, fields?: FieldError[]) {
+  constructor(statusCode: number, code: string, message: string, fields?: FieldError[]) {
     super(message);
     this.statusCode = statusCode;
     this.code = code;
@@ -28,7 +16,7 @@ export class AppError extends Error {
   }
 }
 
-export function errorBody(code: ErrorCode, message: string, correlationId: string, fields?: FieldError[]) {
+export function errorBody(code: string, message: string, correlationId: string, fields?: FieldError[]) {
   return { error: fields ? { code, message, correlationId, fields } : { code, message, correlationId } };
 }
 
@@ -37,4 +25,9 @@ export function toFieldName(instancePath: string, missingProperty?: string): str
   const parts = instancePath.split('/').filter(Boolean);
   if (missingProperty) parts.push(missingProperty);
   return parts.reduce((acc, part) => (/^\d+$/.test(part) ? `${acc}[${part}]` : acc ? `${acc}.${part}` : part), '');
+}
+
+/** PostgreSQL unique violation (SQLSTATE 23505). */
+export function isUniqueViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: string }).code === '23505';
 }

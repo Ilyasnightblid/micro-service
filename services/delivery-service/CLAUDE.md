@@ -27,4 +27,6 @@ Not responsible for the order state: it publishes CourierAssigned / Delivery* ev
 - Runs with 2 replicas: every rule above must stay correct with two consumers on the same queue.
 
 ## Status
-Iteration 1: health + placeholder `GET /api/v1/deliveries`. Next (iteration 3): migrations, consumers, courier endpoints.
+Iteration 3 done: migrations + 3 demo couriers, assignment consumer, courier and admin routes.
+Decision on "no free courier": RetryLaterError, retried every 5 s without limit, warning logged (README).
+Shared code (HTTP app, DB, outbox relay, consumer with retry/DLQ, temporary DEV_AUTH) lives in `libs/common`: use it, do not copy it.

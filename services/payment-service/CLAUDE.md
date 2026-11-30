@@ -24,4 +24,6 @@ Not responsible for the order state: it only publishes Payment* events.
 - Scope: customer sees only transactions whose `customer_id = token.sub` (else 404); admin sees all.
 
 ## Status
-Iteration 1: health + placeholder. Next (iteration 3): consumers, provider client, simulator container.
+Iteration 3 done: charge/refund consumers, provider client, outbox, read API; simulator in services/payment-simulator.
+Metric counters are in memory (`counters` in src/payments.ts) until Prometheus (iteration 5).
+Shared code (HTTP app, DB, outbox relay, consumer with retry/DLQ, temporary DEV_AUTH) lives in `libs/common`: use it, do not copy it.

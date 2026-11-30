@@ -10,14 +10,11 @@
     "test": "node --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
-  "dependencies": {
-    "fastify": "5.12.8",
-    "node-pg-migrate": "9.0.0",
-    "pg": "8.23.1"
-  },
   "devDependencies": {
     "@types/node": "24.19.2",
-    "@types/pg": "8.23.1",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@shop/common": "file:../../libs/common"
   }
 }

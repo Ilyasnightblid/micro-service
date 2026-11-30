@@ -1,10 +1,18 @@
-import { createHash, randomUUID } from 'node:crypto';
-import type pg from 'pg';
-import type { Caller } from './auth.ts';
+import { createHash } from 'node:crypto';
+import type { Caller } from '@shop/common/auth';
+import { markProcessed, type Pool, type PoolClient } from '@shop/common/db';
+import { AppError } from '@shop/common/errors';
+import { addToOutbox, routingKey, type Envelope } from '@shop/common/events';
 import { reserveStock } from './catalog.ts';
 import { inTransaction, pool } from './db.ts';
-import { AppError } from './errors.ts';
-import { nextState, type Action, type CancellationReason, type OrderState, type TransitionErrorCode } from './stateMachine.ts';
+import {
+  nextState,
+  type Action,
+  type CancellationReason,
+  type OrderState,
+  type TransitionErrorCode,
+  type TransitionResult,
+} from './stateMachine.ts';
 
 export type Address = { street: string; postalCode: string; city: string };
 export type CreateOrderInput = { lines: { variantId: string; quantity: number }[]; deliveryAddress: Address };
@@ -31,6 +39,9 @@ const REFUSAL_MESSAGES: Record<TransitionErrorCode, string> = {
   ORDER_IN_DELIVERY: 'The order is in delivery and can no longer be cancelled',
 };
 
+/** Counters for the experiments (exposed as Prometheus metrics in iteration 5). */
+export const counters = { staleEvents: 0, duplicateEvents: 0 };
+
 // ---------- Mapping to the contract ----------
 
 export function toSummary(row: OrderRow) {
@@ -44,7 +55,7 @@ export function toSummary(row: OrderRow) {
   };
 }
 
-async function toOrder(row: OrderRow, db: pg.Pool | pg.PoolClient = pool) {
+async function toOrder(row: OrderRow, db: Pool | PoolClient = pool) {
   const [lines, history] = await Promise.all([
     db.query<{ variantId: string; quantity: number; unitPriceCents: number }>(
       `SELECT variant_id AS "variantId", quantity, unit_price_cents AS "unitPriceCents"
@@ -65,28 +76,6 @@ async function toOrder(row: OrderRow, db: pg.Pool | pg.PoolClient = pool) {
     history: history.rows.map((h) => ({ state: h.state, at: h.at.toISOString(), by: h.by, ...(h.reason ? { reason: h.reason } : {}) })),
     updatedAt: row.updated_at.toISOString(),
   };
-}
-
-// ---------- Events (outbox, published by the relay from iteration 3) ----------
-
-function routingKey(type: string): string {
-  return type.replace(/([a-z])([A-Z])/g, '$1.$2').toLowerCase(); // OrderCreated -> order.created
-}
-
-async function addToOutbox(
-  client: pg.PoolClient,
-  type: string,
-  orderId: string,
-  correlationId: string,
-  payload: Record<string, unknown>,
-): Promise<void> {
-  const event = { eventId: randomUUID(), type, version: 1, occurredAt: new Date().toISOString(), correlationId, orderId, payload };
-  await client.query('INSERT INTO outbox (event_id, type, routing_key, payload) VALUES ($1, $2, $3, $4)', [
-    event.eventId,
-    type,
-    routingKey(type),
-    event,
-  ]);
 }
 
 // ---------- Creation ----------
@@ -174,8 +163,8 @@ export async function createOrder(caller: Caller, idempotencyKey: string, input:
 // ---------- Reads ----------
 
 /** The order if the caller may see it; customers only see their own orders (404 otherwise, existence not revealed). */
-async function loadVisible(orderId: string, caller: Caller, db: pg.Pool | pg.PoolClient = pool): Promise<OrderRow> {
-  const { rows } = await db.query<OrderRow>('SELECT * FROM orders WHERE id = $1', [orderId]);
+async function loadVisible(orderId: string, caller: Caller): Promise<OrderRow> {
+  const { rows } = await pool.query<OrderRow>('SELECT * FROM orders WHERE id = $1', [orderId]);
   const row = rows[0];
   if (!row || (caller.role === 'customer' && row.customer_id !== caller.sub)) {
     throw new AppError(404, 'NOT_FOUND', 'Order not found');
@@ -209,14 +198,56 @@ export async function listOrders(caller: Caller, query: { status?: OrderState; p
   return { items: items.rows.map(toSummary), page: query.page, size: query.size, totalItems: Number(count.rows[0]!.total) };
 }
 
-// ---------- Transitions (HTTP actions) ----------
+// ---------- Transitions ----------
+
+/**
+ * Apply an accepted decision inside `client`'s transaction: conditional UPDATE on state + version, history row,
+ * outbox event. Returns undefined if a concurrent transition changed the order first (0 rows updated).
+ */
+async function applyDecision(
+  client: PoolClient,
+  current: OrderRow,
+  decision: Extract<TransitionResult, { kind: 'apply' }>,
+  by: string,
+  reasonText: string | undefined,
+  correlationId: string,
+): Promise<OrderRow | undefined> {
+  const { rows } = await client.query<OrderRow>(
+    `UPDATE orders SET state = $4, version = version + 1, updated_at = now(),
+            cancellation_reason = COALESCE($5, cancellation_reason)
+      WHERE id = $1 AND state = $2 AND version = $3
+      RETURNING *`,
+    [current.id, current.state, current.version, decision.to, decision.cancellationReason ?? null],
+  );
+  const row = rows[0];
+  if (!row) return undefined;
+  await client.query('INSERT INTO order_history (order_id, state, by, reason) VALUES ($1, $2, $3, $4)', [
+    current.id,
+    decision.to,
+    by,
+    reasonText ?? decision.cancellationReason ?? null,
+  ]);
+  if (decision.to === 'CANCELLED') {
+    await addToOutbox(client, 'OrderCancelled', current.id, correlationId, {
+      reason: decision.cancellationReason,
+      previousState: current.state,
+    });
+  } else if (decision.to === 'ACCEPTED') {
+    await addToOutbox(client, 'OrderAccepted', current.id, correlationId, { staffId: by });
+  } else if (decision.to === 'READY_FOR_PICKUP') {
+    await addToOutbox(client, 'OrderReady', current.id, correlationId, {
+      pickupZone: PICKUP_ZONE,
+      deliveryAddress: row.delivery_address,
+    });
+  }
+  return row;
+}
 
 export type HttpAction = Extract<Action, 'accept' | 'reject' | 'ready' | 'cancel'>;
 
 /**
- * Apply an HTTP action with optimistic concurrency: UPDATE ... WHERE state = current AND version = current.
- * Repeating an applied action returns the current order (200). Losing a race re-reads the order and answers
- * with the precise refusal code (409).
+ * Apply an HTTP action with optimistic concurrency. Repeating an applied action returns the current order (200).
+ * Losing a race re-reads the order and answers with the precise refusal code (409).
  */
 export async function transition(orderId: string, action: HttpAction, caller: Caller, reasonText: string | undefined, correlationId: string) {
   const current = await loadVisible(orderId, caller);
@@ -224,37 +255,7 @@ export async function transition(orderId: string, action: HttpAction, caller: Ca
   if (decision.kind === 'alreadyApplied') return toOrder(current);
   if (decision.kind === 'refused') throw new AppError(409, decision.code, REFUSAL_MESSAGES[decision.code]);
 
-  const updated = await inTransaction(async (client) => {
-    const { rows } = await client.query<OrderRow>(
-      `UPDATE orders SET state = $4, version = version + 1, updated_at = now(),
-              cancellation_reason = COALESCE($5, cancellation_reason)
-        WHERE id = $1 AND state = $2 AND version = $3
-        RETURNING *`,
-      [orderId, current.state, current.version, decision.to, decision.cancellationReason ?? null],
-    );
-    const row = rows[0];
-    if (!row) return undefined; // a concurrent transition won
-    await client.query('INSERT INTO order_history (order_id, state, by, reason) VALUES ($1, $2, $3, $4)', [
-      orderId,
-      decision.to,
-      caller.sub,
-      reasonText ?? decision.cancellationReason ?? null,
-    ]);
-    if (decision.to === 'CANCELLED') {
-      await addToOutbox(client, 'OrderCancelled', orderId, correlationId, {
-        reason: decision.cancellationReason,
-        previousState: current.state,
-      });
-    } else if (decision.to === 'ACCEPTED') {
-      await addToOutbox(client, 'OrderAccepted', orderId, correlationId, { staffId: caller.sub });
-    } else if (decision.to === 'READY_FOR_PICKUP') {
-      await addToOutbox(client, 'OrderReady', orderId, correlationId, {
-        pickupZone: PICKUP_ZONE,
-        deliveryAddress: row.delivery_address,
-      });
-    }
-    return row;
-  });
+  const updated = await inTransaction((client) => applyDecision(client, current, decision, caller.sub, reasonText, correlationId));
   if (updated) return toOrder(updated);
 
   // Lost the race: answer from the state the winner left.
@@ -264,3 +265,71 @@ export async function transition(orderId: string, action: HttpAction, caller: Ca
   const code = retry.kind === 'refused' ? retry.code : 'INVALID_TRANSITION';
   throw new AppError(409, code, REFUSAL_MESSAGES[code]);
 }
+
+// ---------- Incoming events (queue order.events) ----------
+
+/** Routing keys consumed by the order-service and the action each one triggers. */
+export const EVENT_ACTIONS: Record<string, Action | 'paymentRefunded'> = {
+  'payment.succeeded': 'paymentSucceeded',
+  'payment.failed': 'paymentFailed',
+  'courier.assigned': 'courierAssigned',
+  'delivery.started': 'deliveryStarted',
+  'delivery.completed': 'deliveryCompleted',
+  'delivery.failed': 'deliveryFailed',
+  'payment.refunded': 'paymentRefunded',
+};
+
+type Log = { info: (obj: object, msg: string) => void; warn: (obj: object, msg: string) => void };
+
+/**
+ * Apply one event in one transaction: dedup by eventId, lock the order, apply the transition if it is valid from the
+ * current state. A stale or out-of-order event (for example CourierAssigned on a CANCELLED order) is acknowledged,
+ * logged and counted without any change (no ordering assumption, api/asyncapi.yaml).
+ */
+export async function applyEvent(event: Envelope, log: Log): Promise<void> {
+  const action = EVENT_ACTIONS[routingKey(event.type)];
+  const ctx = { eventId: event.eventId, type: event.type, orderId: event.orderId, correlationId: event.correlationId };
+  if (!action) {
+    log.warn(ctx, 'unexpected event type, ignored');
+    return;
+  }
+  await inTransaction(async (client) => {
+    if (!(await markProcessed(client, event.eventId))) {
+      counters.duplicateEvents++;
+      log.info(ctx, 'duplicate event ignored');
+      return;
+    }
+    const { rows } = await client.query<OrderRow>('SELECT * FROM orders WHERE id = $1 FOR UPDATE', [event.orderId]);
+    const order = rows[0];
+    if (!order) {
+      log.warn(ctx, 'event for an unknown order, ignored');
+      return;
+    }
+    const payload = event.payload as Record<string, unknown>;
+
+    if (action === 'paymentRefunded') {
+      // No state change: the order is already CANCELLED; the refund is added to the history.
+      await client.query('INSERT INTO order_history (order_id, state, by, reason) VALUES ($1, $2, $3, $4)', [
+        order.id,
+        order.state,
+        'payment-service',
+        `Refunded ${payload.amountCents} cents (transaction ${payload.transactionId})`,
+      ]);
+      log.info({ ...ctx, state: order.state }, 'refund recorded in the history');
+      return;
+    }
+
+    const decision = nextState(order.state, action, 'system');
+    if (decision.kind !== 'apply') {
+      counters.staleEvents++;
+      log.warn({ ...ctx, state: order.state, result: decision.kind }, 'stale_event: no transition applied');
+      return;
+    }
+    const by = event.type.startsWith('Payment') ? 'payment-service' : 'delivery-service';
+    const reason = typeof payload.reason === 'string' ? payload.reason : undefined;
+    // The row is locked FOR UPDATE, so the conditional update cannot lose a race here.
+    await applyDecision(client, order, decision, by, reason, event.correlationId || event.eventId);
+    log.info({ ...ctx, from: order.state, to: decision.to }, 'order state changed by event');
+  });
+}
+

@@ -1,81 +1,19 @@
-import Fastify, { type FastifyRequest } from 'fastify';
-import { randomUUID } from 'node:crypto';
-import { hostname } from 'node:os';
-import { requireRole, type Caller } from './auth.ts';
-import { databaseIsReachable, migrate, pool } from './db.ts';
-import { AppError, errorBody, toFieldName } from './errors.ts';
-import { createOrder, getOrder, listOrders, transition, type CreateOrderInput, type HttpAction } from './orders.ts';
+import { connectBroker, declareExchanges, declareQueue } from '@shop/common/broker';
+import { consume } from '@shop/common/consumer';
+import { databaseIsReachable } from '@shop/common/db';
+import { createApp, onShutdown, schemas } from '@shop/common/http';
+import { startOutboxRelay } from '@shop/common/relay';
+import { migrate, pool } from './db.ts';
+import { applyEvent, createOrder, EVENT_ACTIONS, getOrder, listOrders, transition, type CreateOrderInput, type HttpAction } from './orders.ts';
 import { ORDER_STATES, type OrderState, type Role } from './stateMachine.ts';
 
-const SERVICE = 'order-service';
+const QUEUE = 'order.events';
 const PORT = Number(process.env.PORT ?? 3000);
 
-declare module 'fastify' {
-  interface FastifyRequest {
-    caller: Caller;
-  }
-  interface FastifyContextConfig {
-    roles?: readonly Role[];
-  }
-}
-
-const app = Fastify({
-  logger: { base: { service: SERVICE, instance: hostname() } },
-  // Correlation id: reuse a valid X-Correlation-Id from the caller, otherwise generate one.
-  requestIdHeader: false,
-  genReqId: (req) => {
-    const id = req.headers['x-correlation-id'];
-    return typeof id === 'string' && /^[\w.-]{1,64}$/.test(id) ? id : randomUUID();
-  },
-  requestIdLogLabel: 'correlationId',
-  // Reject unknown properties (contract: additionalProperties false) instead of silently removing them.
-  ajv: { customOptions: { removeAdditional: false, allErrors: true } },
-});
-
-app.decorateRequest('caller', null as unknown as Caller);
-
-// Echo the correlation id so a client error can be matched with the logs; X-Instance proves load balancing.
-const INSTANCE = hostname();
-app.addHook('onSend', async (req, reply) => {
-  reply.header('x-correlation-id', req.id);
-  reply.header('x-instance', INSTANCE);
-});
-
-// Authentication and role check before body validation: 401/403 take precedence over 400.
-app.addHook('preValidation', async (req: FastifyRequest) => {
-  const roles = req.routeOptions.config.roles;
-  if (roles) req.caller = requireRole(req, roles);
-});
-
-app.setErrorHandler((err, req, reply) => {
-  if (err instanceof AppError) {
-    return reply.status(err.statusCode).send(errorBody(err.code, err.message, req.id, err.fields));
-  }
-  const fe = err as { validation?: Array<{ instancePath: string; message?: string; params: Record<string, unknown> }>; validationContext?: string; statusCode?: number; message: string };
-  if (fe.validation) {
-    const fields = fe.validation.map((v) => ({
-      field: toFieldName(v.instancePath, v.params.missingProperty as string | undefined) || fe.validationContext || 'request',
-      message: v.message ?? 'is invalid',
-    }));
-    return reply.status(400).send(errorBody('VALIDATION_ERROR', 'Invalid request', req.id, fields));
-  }
-  if (fe.statusCode && fe.statusCode >= 400 && fe.statusCode < 500) {
-    // Malformed JSON, wrong content type, body too large...
-    return reply.status(fe.statusCode).send(errorBody('VALIDATION_ERROR', fe.message, req.id));
-  }
-  req.log.error({ err }, 'unhandled error');
-  return reply.status(500).send(errorBody('INTERNAL_ERROR', 'Internal error', req.id));
-});
-
-app.setNotFoundHandler((req, reply) => {
-  reply.status(404).send(errorBody('NOT_FOUND', 'Route not found', req.id));
-});
-
-// ---------- Health ----------
-app.get('/health/live', { logLevel: 'silent' }, async () => ({ status: 'up' }));
-app.get('/health/ready', { logLevel: 'silent' }, async (_req, reply) => {
-  if (await databaseIsReachable()) return { status: 'ready' };
-  return reply.status(503).send({ status: 'not ready', database: 'unreachable' });
+let brokerReady = () => false;
+const app = createApp('order-service', {
+  database: () => databaseIsReachable(pool),
+  broker: async () => brokerReady(),
 });
 
 // ---------- Schemas (api/openapi/order.yaml) ----------
@@ -113,8 +51,7 @@ const createOrderBody = {
   },
 } as const;
 
-const uuid = { type: 'string', format: 'uuid' } as const;
-const orderIdParams = { type: 'object', required: ['orderId'], properties: { orderId: uuid } } as const;
+const orderIdParams = { type: 'object', required: ['orderId'], properties: { orderId: schemas.uuid } } as const;
 
 // ---------- Routes ----------
 type OrderIdParams = { Params: { orderId: string } };
@@ -124,7 +61,7 @@ app.post<{ Body: CreateOrderInput; Headers: { 'idempotency-key': string } }>(
   {
     config: { roles: ['customer'] },
     schema: {
-      headers: { type: 'object', required: ['idempotency-key'], properties: { 'idempotency-key': uuid } },
+      headers: { type: 'object', required: ['idempotency-key'], properties: { 'idempotency-key': schemas.uuid } },
       body: createOrderBody,
     },
   },
@@ -142,11 +79,7 @@ app.get<{ Querystring: { status?: OrderState; page: number; size: number } }>(
       querystring: {
         type: 'object',
         additionalProperties: false,
-        properties: {
-          status: { type: 'string', enum: [...ORDER_STATES] },
-          page: { type: 'integer', minimum: 0, default: 0 },
-          size: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
-        },
+        properties: { status: { type: 'string', enum: [...ORDER_STATES] }, page: schemas.page, size: schemas.size },
       },
     },
   },
@@ -176,19 +109,23 @@ transitionRoute('reject', ['staff'], {
   properties: { reason: { type: 'string', minLength: 3, maxLength: 200 } },
 });
 transitionRoute('cancel', ['customer', 'admin'], {
-  type: ['object', 'null'],
+  type: 'object',
   additionalProperties: false,
   properties: { reason: { type: 'string', maxLength: 200 } },
 });
 
-// ---------- Start / stop ----------
-const shutdown = async () => {
-  await app.close();
-  await pool.end();
-  process.exit(0);
-};
-process.once('SIGTERM', shutdown);
-process.once('SIGINT', shutdown);
-
+// ---------- Start ----------
 await migrate((msg) => app.log.info({ migration: true }, msg));
+
+const broker = await connectBroker(app.log);
+brokerReady = broker.isConnected;
+const relayChannel = await broker.connection.createConfirmChannel();
+await declareExchanges(relayChannel);
+const stopRelay = startOutboxRelay(pool, relayChannel, app.log);
+
+const consumerChannel = await broker.connection.createConfirmChannel();
+await declareQueue(consumerChannel, QUEUE, Object.keys(EVENT_ACTIONS));
+await consume(consumerChannel, QUEUE, (event) => applyEvent(event, app.log), app.log);
+
+onShutdown(app, async () => stopRelay(), () => broker.close(), () => pool.end());
 await app.listen({ host: '0.0.0.0', port: PORT });
