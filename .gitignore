@@ -13,5 +13,3 @@ infra/certs/*
 .DS_Store
 Thumbs.db
 
-# Local assistant instructions (not shared)
-CLAUDE.md

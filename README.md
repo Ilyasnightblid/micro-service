@@ -44,7 +44,8 @@ flowchart LR
 services/<name>-service/   one folder per service (src, package.json, README)
 api/                       API and message contracts (OpenAPI 3.1, AsyncAPI 3.0): the reference
 diagrams/                  architecture diagrams (draw.io)
-docs/, contracts/          first draft, superseded by the architecture document V2 and api/
+docs/                      project brief, submission instructions, architecture document V2 (snapshot)
+CLAUDE.md                  instructions for Claude Code (root + one per service)
 Dockerfile                 shared image for all Node.js services
 docker-compose.yml         full stack
 ```

@@ -1,0 +1,71 @@
+Intermediate submission: Software Architecture Document
+
+Subit it in English
+
+Submit the initial architecture document for your group project before the main implementation phase. It must explain how your proposed architecture addresses your chosen usage context and be precise enough for another developer to understand the interactions and start implementing a service.
+
+One submission per group of 3 to 5 students. Include the project title, chosen topic and all group members’ names.
+
+1. Context, scope and requirements
+
+Describe your application domain, users, main user journeys and business rules. Clearly identify the functionality you plan to implement and any optional extensions.
+
+Specify your assumptions about data volumes, concurrent users or devices, normal and peak workloads, and available deployment resources. Define measurable targets for performance, resilience and security. Distinguish real-world requirements from what you can verify in your demonstration environment.
+
+Address the mandatory constraints stated in your project brief.
+
+2. Architecture views
+
+Include readable, commented diagrams covering:
+
+    System context: users, external systems and application boundaries.
+
+    Service decomposition: responsibilities, dependencies, provided and consumed interfaces, and data ownership.
+
+    Deployment: processes or containers, service instances, networks, entry points, persistent storage and trust boundaries.
+
+    Interaction sequences: the main successful workflow and at least two failure or degraded scenarios, showing calls or messages, state changes, timeouts, retries and user-visible outcomes.
+
+Your architecture must include at least three independently deployable application services with distinct business responsibilities. Databases, proxies and message brokers do not count as business services. Justify service boundaries and any shared storage arrangements.
+
+3. API and message contracts
+
+Document all planned public and internal interfaces. Specify protocols, operations, parameters, request and response schemas, validation rules, errors and access permissions. Address versioning, pagination and idempotency where relevant.
+
+Provide an OpenAPI specification for suitable HTTP APIs, or an equivalent contract for other protocols, with example exchanges.
+
+If you use messaging, identify producers, consumers, channels and message schemas. Explain ordering expectations, acknowledgements, duplicate handling, retries and failed-message handling.
+
+4. Technical mechanisms and tools
+
+Explain how you plan to address:
+
+    Routing, load balancing, service discovery and replication.
+
+    Health checks, failure detection and automatic restart.
+
+    Timeouts, bounded retries, saturation handling and any circuit breakers.
+
+    Authentication, authorisation, secrets management and encryption.
+
+    Logs, metrics and correlation across service interactions.
+
+For each mechanism, identify the selected tool and version, affected components, essential configuration and planned verification method. If a mechanism is unnecessary in your context, justify that decision.
+
+5. Architectural decisions and trade-offs
+
+Record major choices as short Architecture Decision Records (ADRs). Each should connect a requirement or constraint to the selected solution, an alternative considered, and an accepted cost or limitation.
+
+Justify your technologies and patterns using concrete scenarios. Claims such as “more scalable” or “more resilient” need an explanation tied to your requirements.
+
+6. Planned validation
+
+Outline the experiments you will use to assess the architecture against your measurable targets and the tests required by your project brief. Identify the workload, metrics and expected outcomes, including behaviour under load, failure and unauthorised access.
+
+Experimental results are expected in the final submission.
+
+Submission format and review
+
+Upload the architecture document as a PDF, with API specifications and other supporting files in an accompanying archive or an accessible repository linked from the document.
+
+The review will focus on the fit between context and architecture, clarity of service responsibilities, precision of contracts, justification of decisions and feasibility of validation. Keep this document as your project reference and update it for the final submission, making changes from this initial version explicit.
