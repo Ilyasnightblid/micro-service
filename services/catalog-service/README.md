@@ -17,7 +17,7 @@ Consumes `OrderPaid`, `OrderCancelled`. Publishes nothing.
 | Endpoint | Purpose |
 |---|---|
 | `GET /health/live`, `GET /health/ready` | health |
-| `GET /api/v1/catalog/items` | placeholder `{ "items": [] }`, header `X-Instance` |
+| `GET /api/v1/items` | placeholder `{ "items": [] }`, header `X-Instance` |
 
 ## Run
 ```bash

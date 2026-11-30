@@ -1,6 +1,6 @@
 # order-service
 
-**Authority for the order lifecycle** and saga orchestrator.
+**Authority for the order lifecycle**: the only service that changes the order state (event choreography, see ADR-01).
 
 ## Responsibility
 - Create orders, accept/reject (staff), mark ready, cancel (customer), expose order status.
@@ -9,7 +9,8 @@
 
 ## State machine (target)
 `PENDING_PAYMENT → PAID → ACCEPTED → READY_FOR_PICKUP → ASSIGNED → IN_DELIVERY → DELIVERED`,
-plus `REJECTED`, `CANCELLED`, `DELIVERY_FAILED`. Customer cancellation allowed up to `READY_FOR_PICKUP`, then `409`.
+plus `CANCELLED` (customer, staff rejection, admin, payment failure) and `DELIVERY_FAILED`.
+Customer cancellation allowed up to `READY_FOR_PICKUP`, then `409 ORDER_ALREADY_ASSIGNED`. Contract: `api/openapi/order.yaml`.
 Transitions use optimistic locking (`WHERE state = ? AND version = ?`).
 
 ## Data (target)

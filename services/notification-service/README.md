@@ -3,7 +3,7 @@
 **Notifications (simulated)**: consumes business events and logs the email/SMS that would be sent.
 
 ## Responsibility
-- Stateless, no database, no public API (not routed by Kong).
+- Stateless, no database, no public API (not routed by Traefik).
 - Duplicate events are filtered with a bounded in-memory set of `eventId`; a duplicate after a restart may produce a second log line (accepted, documented).
 
 ## Events (target)
