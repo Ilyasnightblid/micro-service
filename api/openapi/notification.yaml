@@ -1,0 +1,37 @@
+openapi: 3.1.0
+info:
+  title: Notification Service API
+  version: 1.0.0
+  description: |
+    Stateless service. It consumes every customer-facing event (see asyncapi.yaml) and sends an alert to the
+    customer or staff. In the demonstration, e-mail and SMS sending is simulated: each message is written to the
+    service logs as one JSON line (channel, recipient role, orderId, event type, correlationId).
+    A duplicated event may produce a duplicated alert; this is accepted.
+    It has no public API: only health and metrics, on the backend network.
+servers:
+  - url: http://notification-service:8080
+tags:
+  - name: internal
+paths:
+  /health/live:
+    get:
+      tags: [internal]
+      operationId: live
+      responses:
+        '200': { description: Process is alive }
+  /health/ready:
+    get:
+      tags: [internal]
+      operationId: ready
+      responses:
+        '200': { description: Broker reachable }
+        '503': { description: Not ready }
+  /metrics:
+    get:
+      tags: [internal]
+      operationId: metrics
+      responses:
+        '200':
+          description: Prometheus text format (includes notifications_sent_total by event type)
+          content:
+            text/plain: { schema: { type: string } }

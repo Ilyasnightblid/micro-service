@@ -1,0 +1,426 @@
+openapi: 3.1.0
+info:
+  title: Order Service API
+  version: 1.0.0
+  description: |
+    Order lifecycle and state machine. The Order Service is the only owner of the order state.
+
+    Common rules (all services):
+    - Authentication: `Authorization: Bearer <access token>` (RS256 JWT issued by Keycloak, realm `shop`).
+      Missing, expired or invalid token: 401.
+    - Role: `realm_access.roles` claim (customer, staff, courier, admin). Role not allowed: 403.
+    - Scope: a resource outside the caller's scope returns 404, so its existence is not revealed.
+    - Versioning: major version in the path; only additive changes within v1.
+    - Correlation: optional `X-Correlation-Id` request header; always returned in the response.
+
+    Order states: PENDING_PAYMENT, PAID, ACCEPTED, READY_FOR_PICKUP, ASSIGNED, IN_DELIVERY,
+    and the final states DELIVERED, CANCELLED, DELIVERY_FAILED.
+    Transition endpoints are idempotent by state: repeating a transition already applied returns 200 with the current order.
+servers:
+  - url: https://shop.localhost
+    description: Public entry point (Traefik)
+security:
+  - bearerAuth: []
+tags:
+  - name: orders
+  - name: internal
+    description: Not routed by Traefik; reachable only on the backend network.
+paths:
+  /api/v1/orders:
+    post:
+      tags: [orders]
+      operationId: createOrder
+      summary: Create an order (reserves stock, then payment runs asynchronously)
+      description: |
+        Roles: customer. The customerId is taken from the token `sub`.
+        Reserves stock synchronously with the Catalog Service (2 s timeout), stores the order in PENDING_PAYMENT
+        and publishes OrderCreated through the outbox.
+        Idempotency: the same Idempotency-Key with the same body within 24 h returns the original 201 response;
+        with a different body it returns 422 IDEMPOTENCY_KEY_REUSED.
+      x-roles: [customer]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOrderRequest' }
+            examples:
+              tshirts:
+                value:
+                  lines: [{ variantId: TSHIRT-BLUE-M, quantity: 2 }]
+                  deliveryAddress: { street: 12 rue des Lilas, postalCode: '69003', city: Lyon }
+      responses:
+        '201':
+          description: Order created in PENDING_PAYMENT
+          headers:
+            X-Correlation-Id: { $ref: '#/components/headers/CorrelationId' }
+            Location: { schema: { type: string }, description: '/api/v1/orders/{orderId}' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderSummary' }
+              examples:
+                created:
+                  value:
+                    orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+                    state: PENDING_PAYMENT
+                    totalCents: 3998
+                    currency: EUR
+                    version: 1
+                    createdAt: '2026-12-01T10:15:00Z'
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: OUT_OF_STOCK (at least one variant has not enough stock)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { code: OUT_OF_STOCK, message: 'TSHIRT-BLUE-M: 1 left', correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f } }
+        '422':
+          description: IDEMPOTENCY_KEY_REUSED (same key, different body)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503':
+          description: CATALOG_UNAVAILABLE (reservation timed out after 2 s; nothing was created)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    get:
+      tags: [orders]
+      operationId: listOrders
+      summary: List orders
+      description: Roles customer (own orders only), staff, admin. Sorted by createdAt descending.
+      x-roles: [customer, staff, admin]
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/OrderState' }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: One page of orders
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OrderPage' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /api/v1/orders/{orderId}:
+    get:
+      tags: [orders]
+      operationId: getOrder
+      summary: Get an order with its state and history
+      description: Roles owner customer, staff, admin. Reads the Order Service database (freshness target p95 < 2 s for changes made by other services).
+      x-roles: [customer, staff, admin]
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Order' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v1/orders/{orderId}/accept:
+    post:
+      tags: [orders]
+      operationId: acceptOrder
+      summary: Staff accepts a paid order (PAID -> ACCEPTED)
+      x-roles: [staff]
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200': { $ref: '#/components/responses/OrderOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+  /api/v1/orders/{orderId}/reject:
+    post:
+      tags: [orders]
+      operationId: rejectOrder
+      summary: Staff rejects a paid order (PAID -> CANCELLED, refund triggered)
+      x-roles: [staff]
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              additionalProperties: false
+              properties:
+                reason: { type: string, minLength: 3, maxLength: 200 }
+            example: { reason: Item damaged }
+      responses:
+        '200': { $ref: '#/components/responses/OrderOk' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+  /api/v1/orders/{orderId}/ready:
+    post:
+      tags: [orders]
+      operationId: markOrderReady
+      summary: Staff marks an accepted order ready for pickup (ACCEPTED -> READY_FOR_PICKUP, publishes OrderReady)
+      x-roles: [staff]
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200': { $ref: '#/components/responses/OrderOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+  /api/v1/orders/{orderId}/cancel:
+    post:
+      tags: [orders]
+      operationId: cancelOrder
+      summary: Cancel an order
+      description: |
+        Owner customer: allowed in PENDING_PAYMENT, PAID, ACCEPTED, READY_FOR_PICKUP.
+        Admin: also allowed in ASSIGNED (the courier is released).
+        Nobody can cancel an order IN_DELIVERY (the parcel cannot be recalled).
+        Uses a conditional update on the current state and version: the loser of a race receives 409.
+        Publishes OrderCancelled; refund, stock release and courier release follow asynchronously.
+      x-roles: [customer, admin]
+      parameters:
+        - $ref: '#/components/parameters/OrderId'
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason: { type: string, maxLength: 200 }
+            example: { reason: Ordered the wrong size }
+      responses:
+        '200': { $ref: '#/components/responses/OrderOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: ORDER_ALREADY_ASSIGNED (customer, order ASSIGNED), ORDER_IN_DELIVERY, or INVALID_TRANSITION (final state)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: { code: ORDER_ALREADY_ASSIGNED, message: A courier is already assigned; contact the shop., correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f } }
+  /health/live:
+    get:
+      tags: [internal]
+      operationId: live
+      security: []
+      responses:
+        '200': { description: Process is alive }
+  /health/ready:
+    get:
+      tags: [internal]
+      operationId: ready
+      security: []
+      responses:
+        '200': { description: Database and broker reachable }
+        '503': { description: Not ready; Traefik removes the replica from the pool }
+  /metrics:
+    get:
+      tags: [internal]
+      operationId: metrics
+      security: []
+      responses:
+        '200':
+          description: Prometheus text format
+          content:
+            text/plain: { schema: { type: string } }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  headers:
+    CorrelationId:
+      schema: { type: string }
+      description: Correlation id of the request (generated if absent)
+  parameters:
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { type: string, format: uuid }
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      schema: { type: string, maxLength: 64 }
+    Page:
+      name: page
+      in: query
+      required: false
+      schema: { type: integer, minimum: 0, default: 0 }
+    Size:
+      name: size
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+  responses:
+    OrderOk:
+      description: Current order (transition applied, or already applied)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Order' }
+    InvalidTransition:
+      description: INVALID_TRANSITION (not allowed from the current state, or a concurrent request won the race)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ValidationError:
+      description: VALIDATION_ERROR
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error:
+              code: VALIDATION_ERROR
+              message: Invalid request
+              correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+              fields: [{ field: 'lines[0].quantity', message: must be between 1 and 10 }]
+    Unauthorized:
+      description: UNAUTHORIZED (missing, expired or invalid token)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: FORBIDDEN (role not allowed)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: NOT_FOUND (does not exist or outside the caller's scope)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    TooManyRequests:
+      description: Rate limit reached (Traefik, 50 req/s per client IP on order creation)
+  schemas:
+    OrderState:
+      type: string
+      enum: [PENDING_PAYMENT, PAID, ACCEPTED, READY_FOR_PICKUP, ASSIGNED, IN_DELIVERY, DELIVERED, CANCELLED, DELIVERY_FAILED]
+    Address:
+      type: object
+      required: [street, postalCode, city]
+      additionalProperties: false
+      properties:
+        street: { type: string, minLength: 3, maxLength: 120 }
+        postalCode: { type: string, pattern: '^[0-9]{5}$' }
+        city: { type: string, minLength: 1, maxLength: 80 }
+    OrderLineRequest:
+      type: object
+      required: [variantId, quantity]
+      additionalProperties: false
+      properties:
+        variantId: { type: string, minLength: 1, maxLength: 40 }
+        quantity: { type: integer, minimum: 1, maximum: 10 }
+    CreateOrderRequest:
+      type: object
+      required: [lines, deliveryAddress]
+      additionalProperties: false
+      properties:
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: { $ref: '#/components/schemas/OrderLineRequest' }
+        deliveryAddress: { $ref: '#/components/schemas/Address' }
+    OrderLine:
+      type: object
+      required: [variantId, quantity, unitPriceCents]
+      properties:
+        variantId: { type: string }
+        quantity: { type: integer }
+        unitPriceCents: { type: integer, minimum: 0 }
+    HistoryEntry:
+      type: object
+      required: [state, at]
+      properties:
+        state: { $ref: '#/components/schemas/OrderState' }
+        at: { type: string, format: date-time }
+        by: { type: string, description: 'user id (token sub) or service name' }
+        reason: { type: string }
+    OrderSummary:
+      type: object
+      required: [orderId, state, totalCents, currency, version, createdAt]
+      properties:
+        orderId: { type: string, format: uuid }
+        state: { $ref: '#/components/schemas/OrderState' }
+        totalCents: { type: integer, minimum: 0 }
+        currency: { type: string, const: EUR }
+        version: { type: integer, minimum: 1, description: Incremented on every transition (optimistic concurrency) }
+        createdAt: { type: string, format: date-time }
+    Order:
+      allOf:
+        - $ref: '#/components/schemas/OrderSummary'
+        - type: object
+          required: [customerId, lines, deliveryAddress, history, updatedAt]
+          properties:
+            customerId: { type: string }
+            lines:
+              type: array
+              items: { $ref: '#/components/schemas/OrderLine' }
+            deliveryAddress: { $ref: '#/components/schemas/Address' }
+            cancellationReason:
+              type: [string, 'null']
+              enum: [CUSTOMER_REQUEST, STAFF_REJECTED, ADMIN_REQUEST, PAYMENT_FAILED, null]
+            history:
+              type: array
+              items: { $ref: '#/components/schemas/HistoryEntry' }
+            updatedAt: { type: string, format: date-time }
+    OrderPage:
+      type: object
+      required: [items, page, size, totalItems]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OrderSummary' }
+        page: { type: integer }
+        size: { type: integer }
+        totalItems: { type: integer }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, correlationId]
+          properties:
+            code:
+              type: string
+              enum: [VALIDATION_ERROR, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, OUT_OF_STOCK, IDEMPOTENCY_KEY_REUSED,
+                     CATALOG_UNAVAILABLE, INVALID_TRANSITION, ORDER_ALREADY_ASSIGNED, ORDER_IN_DELIVERY]
+            message: { type: string }
+            correlationId: { type: string }
+            fields:
+              type: array
+              items:
+                type: object
+                properties:
+                  field: { type: string }
+                  message: { type: string }
