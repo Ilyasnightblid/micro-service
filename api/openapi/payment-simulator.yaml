@@ -15,7 +15,7 @@ info:
     Idempotency: the Idempotency-Key header is required. A repeated key returns the first result without
     charging or refunding again, so the client can retry safely after a timeout.
 servers:
-  - url: http://payment-simulator:8080
+  - url: http://payment-simulator:3000
 tags:
   - name: provider
 paths:

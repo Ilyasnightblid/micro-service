@@ -39,5 +39,7 @@ with `WHERE state = $current AND version = $version`. Every transition: history 
 - Scope: customer sees only `customer_id = token.sub` (else 404); staff and admin see all.
 
 ## Status
-Iteration 1: health + placeholder `GET /api/v1/orders`. Next (iteration 2): migrations, state machine, HTTP API
-without events (outbox rows written, relay comes in iteration 3), catalog call stubbed until catalog has its endpoint.
+Iteration 2 done: migrations, state machine + tests, HTTP API, outbox rows written (not published).
+Temporary switches to remove later: `DEV_AUTH` (src/auth.ts, replaced by JWT validation in iteration 4) and
+`CATALOG_STUB` (src/catalog.ts, removed when catalog implements the reservation endpoint in iteration 3).
+Next (iteration 3): outbox relay, consumers of Payment*/CourierAssigned/Delivery* events (reuse `nextState`).

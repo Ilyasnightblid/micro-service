@@ -9,7 +9,7 @@ info:
     A duplicated event may produce a duplicated alert; this is accepted.
     It has no public API: only health and metrics, on the backend network.
 servers:
-  - url: http://notification-service:8080
+  - url: http://notification-service:3000
 tags:
   - name: internal
 paths:

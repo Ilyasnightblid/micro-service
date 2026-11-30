@@ -10,7 +10,7 @@ info:
 servers:
   - url: https://shop.localhost
     description: Public entry point (Traefik)
-  - url: http://catalog-service:8080
+  - url: http://catalog-service:3000
     description: Backend network (internal paths only)
 tags:
   - name: items
@@ -141,7 +141,7 @@ paths:
         Atomic: if one line is short, nothing is reserved and 409 is returned.
         The caller uses a 2 s timeout and does not retry (it returns 503 CATALOG_UNAVAILABLE to the customer).
       servers:
-        - url: http://catalog-service:8080
+        - url: http://catalog-service:3000
       security: []
       parameters:
         - $ref: '#/components/parameters/CorrelationId'

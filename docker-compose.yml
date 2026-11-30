@@ -38,9 +38,41 @@ services:
       timeout: 5s
       retries: 3
 
+  # One instance, one schema + one login role per stateful service (ADR-02, infra/postgres).
+  postgres:
+    image: postgres:${POSTGRES_VERSION:-16.16-alpine}
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: shop
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      ORDERS_DB_PASSWORD: ${ORDERS_DB_PASSWORD:?set ORDERS_DB_PASSWORD in .env}
+      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:?set CATALOG_DB_PASSWORD in .env}
+      PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:?set PAYMENT_DB_PASSWORD in .env}
+      DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:?set DELIVERY_DB_PASSWORD in .env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d shop"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # Not published: reachable only by the services on the compose network.
+
   order-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: order-service } }
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      PGHOST: postgres
+      PGDATABASE: shop
+      PGUSER: orders_svc
+      PGPASSWORD: ${ORDERS_DB_PASSWORD:?set ORDERS_DB_PASSWORD in .env}
+      CATALOG_URL: http://catalog-service:3000
+      CATALOG_STUB: ${CATALOG_STUB:-true}   # iteration 2 only: catalog has no reservation endpoint yet
+      DEV_AUTH: ${DEV_AUTH:-false}          # iteration 2 only: X-Dev-User/X-Dev-Role headers until Keycloak
     labels:
       traefik.enable: "true"
       traefik.http.routers.orders.rule: PathPrefix(`/api/v1/orders`)
@@ -90,3 +122,6 @@ services:
   notification-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: notification-service } }
+
+volumes:
+  pg_data:

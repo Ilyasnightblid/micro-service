@@ -92,7 +92,7 @@ docker compose up -d --build                          # on the server only
 
 ## Roadmap
 1. ✅ Skeleton: Traefik + 5 services, health checks, restart, round-robin, correlation id (to verify on server)
-2. PostgreSQL (`infra/postgres`: schemas + roles) + order-service state machine and HTTP API
+2. ✅ PostgreSQL (`infra/postgres`: schemas + roles) + order-service state machine and HTTP API
 3. RabbitMQ + outbox/consumers + business logic of payment, catalog, delivery, notification + payment-simulator
 4. Keycloak + `libs/common` (JWT, roles, ownership)
 5. Prometheus/Grafana + business metrics + autoheal
