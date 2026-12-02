@@ -14,6 +14,21 @@ x-node-service: &node-service
 # the Docker provider and removes a replica failing /health/ready from the load balancer until it recovers.
 
 services:
+  rabbitmq:
+    image: rabbitmq:4.0.5-management-alpine
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-shop}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-shop_secret}
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
   postgres:
     image: postgres:16.6-alpine
     restart: unless-stopped
@@ -59,14 +74,27 @@ services:
       timeout: 5s
       retries: 3
 
+  payment-simulator:
+    <<: *node-service
+    build: { context: ., args: { SERVICE: payment-simulator } }
+    environment:
+      FAILURE_RATE: ${SIM_FAILURE_RATE:-0}
+      DECLINE_RATE: ${SIM_DECLINE_RATE:-0}
+      LATENCY_MS: ${SIM_LATENCY_MS:-50}
+      OUTAGE: ${SIM_OUTAGE:-false}
+
   order-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: order-service } }
     depends_on:
       postgres:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
     environment:
       DATABASE_URL: postgresql://orders_svc:${ORDERS_DB_PASSWORD:-orders_pass}@postgres:5432/${POSTGRES_DB:-shop}?search_path=orders
+      AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASS:-shop_secret}@rabbitmq:5672
+      CATALOG_SERVICE_URL: http://catalog-service:3000
     labels:
       traefik.enable: "true"
       traefik.http.routers.orders.rule: PathPrefix(`/api/v1/orders`)
@@ -79,6 +107,14 @@ services:
   catalog-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: catalog-service } }
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://catalog_svc:${CATALOG_DB_PASSWORD:-catalog_pass}@postgres:5432/${POSTGRES_DB:-shop}?search_path=catalog
+      AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASS:-shop_secret}@rabbitmq:5672
     labels:
       traefik.enable: "true"
       traefik.http.routers.items.rule: PathPrefix(`/api/v1/items`)
@@ -91,6 +127,17 @@ services:
   payment-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: payment-service } }
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      payment-simulator:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://payment_svc:${PAYMENT_DB_PASSWORD:-payment_pass}@postgres:5432/${POSTGRES_DB:-shop}?search_path=payment
+      AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASS:-shop_secret}@rabbitmq:5672
+      PAYMENT_PROVIDER_URL: http://payment-simulator:3000
     labels:
       traefik.enable: "true"
       traefik.http.routers.payments.rule: PathPrefix(`/api/v1/payments`)
@@ -103,6 +150,14 @@ services:
   delivery-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: delivery-service } }
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://delivery_svc:${DELIVERY_DB_PASSWORD:-delivery_pass}@postgres:5432/${POSTGRES_DB:-shop}?search_path=delivery
+      AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASS:-shop_secret}@rabbitmq:5672
     labels:
       traefik.enable: "true"
       traefik.http.routers.deliveries.rule: PathPrefix(`/api/v1/deliveries`) || PathPrefix(`/api/v1/couriers`)
@@ -112,10 +167,16 @@ services:
       traefik.http.services.delivery.loadbalancer.healthcheck.interval: 5s
       traefik.http.services.delivery.loadbalancer.healthcheck.timeout: 2s
 
-  # Not routed: it only consumes events (from iteration 3).
+  # Not routed: it only consumes events.
   notification-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: notification-service } }
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASS:-shop_secret}@rabbitmq:5672
 
 volumes:
   pg_data:
+  rabbitmq_data:

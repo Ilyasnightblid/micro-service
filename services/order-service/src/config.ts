@@ -16,4 +16,7 @@ export const config = {
 
   /** Timeout for the catalog reservation call (ms). */
   catalogTimeoutMs: Number(process.env.CATALOG_TIMEOUT_MS ?? 2000),
+
+  /** AMQP connection string for RabbitMQ. */
+  amqpUrl: process.env.AMQP_URL ?? 'amqp://shop:shop_secret@localhost:5672',
 } as const;

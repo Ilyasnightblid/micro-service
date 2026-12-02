@@ -17,6 +17,7 @@ import type {
 } from '../types.js';
 import { nextState, type TransitionAction } from '../state-machine.js';
 import { errorBody } from '../errors.js';
+import { config } from '../config.js';
 
 /* ------------------------------------------------------------------ */
 /*  Database row shapes (snake_case coming from pg)                    */
@@ -105,21 +106,58 @@ function getUserContext(req: FastifyRequest): { userId: string; role: Role } {
 }
 
 /**
- * Reserve stock via the catalog service.
- * TODO (iteration 3): call POST /internal/v1/stock/reservations with a 2 s timeout.
- * Currently returns a stub with fixed prices (19.99 EUR per item).
+ * Reserve stock via the catalog service's internal reservation endpoint.
+ * POST /internal/v1/stock/reservations — atomic, idempotent by orderId.
+ * Returns priced lines with unit prices from the catalog DB.
  */
 async function reserveStock(
+  orderId: string,
   lines: OrderLineRequest[],
+  correlationId: string,
 ): Promise<{ totalCents: number; pricedLines: { variantId: string; quantity: number; unitPriceCents: number }[] }> {
-  const STUB_PRICE_CENTS = 1999;
-  const pricedLines = lines.map((l) => ({
-    variantId: l.variantId,
-    quantity: l.quantity,
-    unitPriceCents: STUB_PRICE_CENTS,
-  }));
-  const totalCents = pricedLines.reduce((sum, l) => sum + l.quantity * l.unitPriceCents, 0);
-  return { totalCents, pricedLines };
+  const url = `${config.catalogServiceUrl}/internal/v1/stock/reservations`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), config.catalogTimeoutMs);
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Correlation-Id': correlationId,
+      },
+      body: JSON.stringify({
+        orderId,
+        lines: lines.map((l) => ({ variantId: l.variantId, quantity: l.quantity })),
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      const body = await res.text();
+      const err = new Error(`Catalog reservation failed: ${res.status} ${body}`);
+      (err as Error & { statusCode: number }).statusCode = res.status;
+      throw err;
+    }
+
+    const data = (await res.json()) as {
+      reservationId: string;
+      orderId: string;
+      totalCents: number;
+      lines: { variantId: string; quantity: number; unitPriceCents: number }[];
+    };
+
+    return {
+      totalCents: data.totalCents,
+      pricedLines: data.lines.map((l) => ({
+        variantId: l.variantId,
+        quantity: l.quantity,
+        unitPriceCents: l.unitPriceCents,
+      })),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Load a full order (with lines and history) by id. Returns null if not found. */
@@ -350,11 +388,21 @@ export async function orderRoutes(
         return;
       }
 
-      // Reserve stock (stubbed until catalog has its endpoint).
-      const reservation = await reserveStock(req.body.lines);
-
-      // Create order + lines + history + outbox in a single transaction.
+      // Create orderId first so the reservation is idempotent by orderId.
       const orderId = randomUUID();
+
+      // Reserve stock via the catalog service.
+      let reservation: Awaited<ReturnType<typeof reserveStock>>;
+      try {
+        reservation = await reserveStock(orderId, req.body.lines, correlationId);
+      } catch (err) {
+        const statusCode = (err as { statusCode?: number }).statusCode;
+        if (statusCode === 409) {
+          reply.code(409).send(errorBody('OUT_OF_STOCK', 'One or more items are out of stock', correlationId));
+          return;
+        }
+        throw err;
+      }
       const client = await pool.connect();
       try {
         await client.query('BEGIN');

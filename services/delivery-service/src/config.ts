@@ -1,0 +1,10 @@
+/**
+ * Environment configuration for delivery-service.
+ */
+export const config = {
+  port: Number(process.env.PORT ?? 3000),
+  databaseUrl:
+    process.env.DATABASE_URL ??
+    'postgresql://delivery_svc:delivery_pass@localhost:5432/shop?search_path=delivery',
+  amqpUrl: process.env.AMQP_URL ?? 'amqp://shop:shop_secret@localhost:5672',
+} as const;

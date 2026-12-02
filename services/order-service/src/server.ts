@@ -10,6 +10,8 @@ import { config } from './config.js';
 import { createPool, runMigrations } from './db.js';
 import { orderRoutes } from './routes/orders.js';
 import { errorBody } from './errors.js';
+import { setupMessaging, startOutboxRelay, startConsumer } from './messaging.js';
+import { handleOrderEvent } from './event-handlers.js';
 
 const SERVICE = 'order-service';
 
@@ -72,8 +74,18 @@ app.get('/health/ready', { logLevel: 'silent' }, async (_req, reply) => {
 // Order routes (Fastify plugin).
 await app.register(orderRoutes, { pool });
 
+// Run migrations, then start messaging and HTTP.
+await runMigrations(pool, 'migrations');
+
+const { connection: amqpConn, channel: amqpChannel } = await setupMessaging(config.amqpUrl, app.log);
+const relayTimer = startOutboxRelay(amqpChannel, pool, app.log);
+startConsumer(amqpChannel, pool, handleOrderEvent, app.log);
+
 // Graceful shutdown.
 const shutdown = async () => {
+  clearInterval(relayTimer);
+  await amqpChannel.close().catch(() => {});
+  await amqpConn.close().catch(() => {});
   await app.close();
   await pool.end();
   process.exit(0);
@@ -81,6 +93,4 @@ const shutdown = async () => {
 process.once('SIGTERM', shutdown);
 process.once('SIGINT', shutdown);
 
-// Run migrations, then start listening.
-await runMigrations(pool, 'migrations');
 await app.listen({ host: '0.0.0.0', port: config.port });
