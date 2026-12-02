@@ -19,3 +19,13 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
   -- No cross-schema access through public.
   REVOKE ALL ON SCHEMA public FROM PUBLIC;
 EOSQL
+
+# Keycloak uses its own database in the same instance (architecture V2 §2.2).
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" <<-EOSQL
+  CREATE DATABASE keycloak;
+  CREATE ROLE keycloak_svc LOGIN PASSWORD '$KEYCLOAK_DB_PASSWORD';
+  GRANT ALL PRIVILEGES ON DATABASE keycloak TO keycloak_svc;
+EOSQL
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname keycloak <<-EOSQL
+  GRANT ALL ON SCHEMA public TO keycloak_svc;
+EOSQL

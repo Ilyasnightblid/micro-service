@@ -10,8 +10,7 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { randomUUID } from 'node:crypto';
 import { errorBody } from '../errors.js';
-
-type Role = 'customer' | 'staff' | 'courier' | 'admin';
+import type { AuthUser, Role } from '@shop/common';
 
 interface DeliveryRow {
   id: string;
@@ -26,12 +25,9 @@ interface DeliveryRow {
   failure_reason: string | null;
 }
 
-function getUserContext(req: { headers: Record<string, string | string[] | undefined> }): { userId: string; role: Role } {
-  const userId = (req.headers['x-user-id'] as string) ?? 'anonymous';
-  const roleHeader = req.headers['x-user-role'] as string | undefined;
-  const validRoles: Role[] = ['customer', 'staff', 'courier', 'admin'];
-  const role: Role = validRoles.includes(roleHeader as Role) ? (roleHeader as Role) : 'customer';
-  return { userId, role };
+function getUserContext(req: unknown): { userId: string; role: Role } {
+  const auth = (req as { authUser: AuthUser }).authUser;
+  return { userId: auth.userId, role: auth.role };
 }
 
 function formatDelivery(d: DeliveryRow) {

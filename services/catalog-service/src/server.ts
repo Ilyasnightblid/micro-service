@@ -14,6 +14,7 @@ import { handleCatalogEvent } from './event-handlers.js';
 import { itemRoutes } from './routes/items.js';
 import { stockRoutes } from './routes/stock.js';
 import { errorBody } from './errors.js';
+import { registerAuth } from '@shop/common';
 
 const SERVICE = 'catalog-service';
 
@@ -65,6 +66,8 @@ app.get('/health/ready', { logLevel: 'silent' }, async (_req, reply) => {
     return { status: 'not_ready' };
   }
 });
+
+await registerAuth(app, { jwksUri: config.jwksUri, issuer: config.jwtIssuer });
 
 await app.register(itemRoutes, { pool });
 await app.register(stockRoutes, { pool });

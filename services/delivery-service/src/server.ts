@@ -15,6 +15,7 @@ import { createPool, runMigrations } from './db.js';
 import { setupMessaging, startOutboxRelay, startConsumer } from './messaging.js';
 import { handleDeliveryEvent } from './event-handlers.js';
 import { deliveryRoutes } from './routes/deliveries.js';
+import { registerAuth } from '@shop/common';
 
 const SERVICE = 'delivery-service';
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -42,6 +43,9 @@ await runMigrations(pool, join(__dirname, '..', 'migrations'));
 const { connection: amqpConn, channel } = await setupMessaging(config.amqpUrl, app.log);
 const relayTimer = startOutboxRelay(channel, pool, app.log);
 startConsumer(channel, pool, handleDeliveryEvent, app.log);
+
+// --- JWT authentication ---
+await registerAuth(app, { jwksUri: config.jwksUri, issuer: config.jwtIssuer });
 
 // --- HTTP routes ---
 await deliveryRoutes(app, { pool });

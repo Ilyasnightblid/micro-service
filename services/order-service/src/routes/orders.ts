@@ -18,6 +18,7 @@ import type {
 import { nextState, type TransitionAction } from '../state-machine.js';
 import { errorBody } from '../errors.js';
 import { config } from '../config.js';
+import type { AuthUser } from '@shop/common';
 
 /* ------------------------------------------------------------------ */
 /*  Database row shapes (snake_case coming from pg)                    */
@@ -93,16 +94,10 @@ const createOrderSchema = {
 /*  Helpers                                                            */
 /* ------------------------------------------------------------------ */
 
-/**
- * Extract user context from the request.
- * TODO (step 4): replace with JWT token extraction via Keycloak JWKS.
- */
+/** Extract authenticated user from the JWT token (set by registerAuth plugin). */
 function getUserContext(req: FastifyRequest): { userId: string; role: Role } {
-  const userId = (req.headers['x-user-id'] as string | undefined) ?? 'anonymous';
-  const roleHeader = req.headers['x-user-role'] as string | undefined;
-  const validRoles: Role[] = ['customer', 'staff', 'courier', 'admin'];
-  const role: Role = validRoles.includes(roleHeader as Role) ? (roleHeader as Role) : 'customer';
-  return { userId, role };
+  const auth = (req as FastifyRequest & { authUser: AuthUser }).authUser;
+  return { userId: auth.userId, role: auth.role };
 }
 
 /**

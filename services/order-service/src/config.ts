@@ -19,4 +19,10 @@ export const config = {
 
   /** AMQP connection string for RabbitMQ. */
   amqpUrl: process.env.AMQP_URL ?? 'amqp://shop:shop_secret@localhost:5672',
+
+  /** Keycloak JWKS endpoint (internal network). */
+  jwksUri: process.env.JWKS_URI ?? 'http://localhost:8080/realms/shop/protocol/openid-connect/certs',
+
+  /** Expected JWT issuer (public hostname, used in token validation). */
+  jwtIssuer: process.env.JWT_ISSUER ?? 'https://auth.shop.localhost/realms/shop',
 } as const;

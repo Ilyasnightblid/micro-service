@@ -40,6 +40,7 @@ services:
       CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:-catalog_pass}
       PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:-payment_pass}
       DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:-delivery_pass}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak_pass}
     volumes:
       - pg_data:/var/lib/postgresql/data
       - ./infra/postgres:/docker-entrypoint-initdb.d:ro
@@ -74,6 +75,37 @@ services:
       timeout: 5s
       retries: 3
 
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0.7
+    restart: unless-stopped
+    command: start --import-realm
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak_svc
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak_pass}
+      KC_HOSTNAME: ${KEYCLOAK_HOSTNAME:-auth.shop.localhost}
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-admin}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+    volumes:
+      - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080 && echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '\"status\":\"UP\"' <&3"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.keycloak.rule: Host(`${KEYCLOAK_HOSTNAME:-auth.shop.localhost}`)
+      traefik.http.routers.keycloak.entrypoints: web
+      traefik.http.services.keycloak.loadbalancer.server.port: "8080"
+
   payment-simulator:
     <<: *node-service
     build: { context: ., args: { SERVICE: payment-simulator } }
@@ -95,6 +127,8 @@ services:
       DATABASE_URL: postgresql://orders_svc:${ORDERS_DB_PASSWORD:-orders_pass}@postgres:5432/${POSTGRES_DB:-shop}?search_path=orders
       AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASS:-shop_secret}@rabbitmq:5672
       CATALOG_SERVICE_URL: http://catalog-service:3000
+      JWKS_URI: http://keycloak:8080/realms/shop/protocol/openid-connect/certs
+      JWT_ISSUER: https://${KEYCLOAK_HOSTNAME:-auth.shop.localhost}/realms/shop
     labels:
       traefik.enable: "true"
       traefik.http.routers.orders.rule: PathPrefix(`/api/v1/orders`)
@@ -115,6 +149,8 @@ services:
     environment:
       DATABASE_URL: postgresql://catalog_svc:${CATALOG_DB_PASSWORD:-catalog_pass}@postgres:5432/${POSTGRES_DB:-shop}?search_path=catalog
       AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASS:-shop_secret}@rabbitmq:5672
+      JWKS_URI: http://keycloak:8080/realms/shop/protocol/openid-connect/certs
+      JWT_ISSUER: https://${KEYCLOAK_HOSTNAME:-auth.shop.localhost}/realms/shop
     labels:
       traefik.enable: "true"
       traefik.http.routers.items.rule: PathPrefix(`/api/v1/items`)
@@ -138,6 +174,8 @@ services:
       DATABASE_URL: postgresql://payment_svc:${PAYMENT_DB_PASSWORD:-payment_pass}@postgres:5432/${POSTGRES_DB:-shop}?search_path=payment
       AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASS:-shop_secret}@rabbitmq:5672
       PAYMENT_PROVIDER_URL: http://payment-simulator:3000
+      JWKS_URI: http://keycloak:8080/realms/shop/protocol/openid-connect/certs
+      JWT_ISSUER: https://${KEYCLOAK_HOSTNAME:-auth.shop.localhost}/realms/shop
     labels:
       traefik.enable: "true"
       traefik.http.routers.payments.rule: PathPrefix(`/api/v1/payments`)
@@ -158,6 +196,8 @@ services:
     environment:
       DATABASE_URL: postgresql://delivery_svc:${DELIVERY_DB_PASSWORD:-delivery_pass}@postgres:5432/${POSTGRES_DB:-shop}?search_path=delivery
       AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASS:-shop_secret}@rabbitmq:5672
+      JWKS_URI: http://keycloak:8080/realms/shop/protocol/openid-connect/certs
+      JWT_ISSUER: https://${KEYCLOAK_HOSTNAME:-auth.shop.localhost}/realms/shop
     labels:
       traefik.enable: "true"
       traefik.http.routers.deliveries.rule: PathPrefix(`/api/v1/deliveries`) || PathPrefix(`/api/v1/couriers`)

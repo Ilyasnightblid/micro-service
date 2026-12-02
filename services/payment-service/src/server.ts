@@ -12,6 +12,7 @@ import { createPool, runMigrations } from './db.js';
 import { setupMessaging, startOutboxRelay, startConsumer } from './messaging.js';
 import { handlePaymentEvent } from './event-handlers.js';
 import { errorBody } from './errors.js';
+import { registerAuth } from '@shop/common';
 
 const SERVICE = 'payment-service';
 
@@ -52,6 +53,8 @@ app.get('/health/ready', { logLevel: 'silent' }, async (_req, reply) => {
   }
 });
 
+await registerAuth(app, { jwksUri: config.jwksUri, issuer: config.jwtIssuer });
+
 // GET /api/v1/payments?orderId=...
 app.get<{ Querystring: { orderId?: string } }>(
   '/api/v1/payments',
@@ -62,7 +65,6 @@ app.get<{ Querystring: { orderId?: string } }>(
       return;
     }
 
-    // TODO (step 4): scope by customer_id from JWT token.
     const { rows } = await pool.query<{
       id: string;
       order_id: string;

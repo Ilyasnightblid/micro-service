@@ -12,6 +12,7 @@ import { orderRoutes } from './routes/orders.js';
 import { errorBody } from './errors.js';
 import { setupMessaging, startOutboxRelay, startConsumer } from './messaging.js';
 import { handleOrderEvent } from './event-handlers.js';
+import { registerAuth } from '@shop/common';
 
 const SERVICE = 'order-service';
 
@@ -70,6 +71,9 @@ app.get('/health/ready', { logLevel: 'silent' }, async (_req, reply) => {
     return { status: 'not_ready' };
   }
 });
+
+// JWT authentication (ADR-06: each service validates the token).
+await registerAuth(app, { jwksUri: config.jwksUri, issuer: config.jwtIssuer });
 
 // Order routes (Fastify plugin).
 await app.register(orderRoutes, { pool });

@@ -9,6 +9,7 @@
     "dev": "node --watch src/server.ts"
   },
   "dependencies": {
+    "@shop/common": "file:../../libs/common",
     "fastify": "^5.6.0",
     "amqplib": "0.10.5",
     "pg": "8.13.1"
