@@ -39,5 +39,7 @@ with `WHERE state = $current AND version = $version`. Every transition: history 
 - Scope: customer sees only `customer_id = token.sub` (else 404); staff and admin see all.
 
 ## Status
-Iteration 1: health + placeholder `GET /api/v1/orders`. Next (iteration 2): migrations, state machine, HTTP API
-without events (outbox rows written, relay comes in iteration 3), catalog call stubbed until catalog has its endpoint.
+Iteration 2: PostgreSQL migrations, state machine (`nextState`), full HTTP API (create, list, get, accept, reject,
+ready, cancel) with optimistic concurrency and outbox writes. Catalog reservation stubbed (fixed 19.99 EUR per item).
+Auth via headers (`X-User-Id`, `X-User-Role`) until Keycloak (step 4). Next (iteration 3): outbox relay to RabbitMQ,
+event consumers, real catalog reservation call.

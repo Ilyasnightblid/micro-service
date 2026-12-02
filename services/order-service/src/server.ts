@@ -1,9 +1,17 @@
+/**
+ * Order-service entry point.
+ * Sets up Fastify, connects to PostgreSQL, runs migrations, and starts listening.
+ */
+
 import Fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
+import { config } from './config.js';
+import { createPool, runMigrations } from './db.js';
+import { orderRoutes } from './routes/orders.js';
+import { errorBody } from './errors.js';
 
 const SERVICE = 'order-service';
-const PORT = Number(process.env.PORT ?? 3000);
 
 const app = Fastify({
   logger: { base: { service: SERVICE, instance: hostname() } },
@@ -16,26 +24,63 @@ const app = Fastify({
   requestIdLogLabel: 'correlationId',
 });
 
-// Echo the correlation id so a client error can be matched with the logs.
+// Echo the correlation id on every response.
 app.addHook('onSend', async (req, reply) => {
   reply.header('x-correlation-id', req.id);
 });
 
-// Liveness: the process answers. Readiness: dependencies OK (DB/broker checks added later).
-app.get('/health/live', { logLevel: 'silent' }, async () => ({ status: 'up' }));
-app.get('/health/ready', { logLevel: 'silent' }, async () => ({ status: 'ready' }));
-
-// Placeholder for the future public contract; X-Instance proves load balancing.
-app.get('/api/v1/orders', async (_req, reply) => {
-  reply.header('x-instance', hostname());
-  return { items: [] };
+// Consistent error format matching the OpenAPI Error schema.
+app.setErrorHandler((err: Error & { validation?: { instancePath?: string; params?: Record<string, string>; message?: string }[]; statusCode?: number; code?: string }, req, reply) => {
+  if (err.validation) {
+    reply.code(400).send(errorBody(
+      'VALIDATION_ERROR',
+      'Invalid request',
+      req.id,
+      err.validation.map((v: { instancePath?: string; params?: Record<string, string>; message?: string }) => ({
+        field: v.instancePath?.replace(/^\//, '').replace(/\//g, '.') ?? v.params?.missingProperty ?? 'unknown',
+        message: v.message ?? 'Invalid',
+      })),
+    ));
+    return;
+  }
+  const statusCode = err.statusCode ?? 500;
+  if (statusCode >= 500) app.log.error(err);
+  reply.code(statusCode).send(errorBody(
+    statusCode >= 500 ? 'INTERNAL_ERROR' : (err.code ?? 'UNKNOWN'),
+    statusCode >= 500 ? 'Internal server error' : err.message,
+    req.id,
+  ));
 });
 
+// Database pool.
+const pool = createPool(config.databaseUrl);
+
+// Liveness: the process answers.
+app.get('/health/live', { logLevel: 'silent' }, async () => ({ status: 'up' }));
+
+// Readiness: the database is reachable.
+app.get('/health/ready', { logLevel: 'silent' }, async (_req, reply) => {
+  try {
+    await pool.query('SELECT 1');
+    return { status: 'ready' };
+  } catch {
+    reply.code(503);
+    return { status: 'not_ready' };
+  }
+});
+
+// Order routes (Fastify plugin).
+await app.register(orderRoutes, { pool });
+
+// Graceful shutdown.
 const shutdown = async () => {
   await app.close();
+  await pool.end();
   process.exit(0);
 };
 process.once('SIGTERM', shutdown);
 process.once('SIGINT', shutdown);
 
-await app.listen({ host: '0.0.0.0', port: PORT });
+// Run migrations, then start listening.
+await runMigrations(pool, 'migrations');
+await app.listen({ host: '0.0.0.0', port: config.port });

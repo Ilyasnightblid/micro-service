@@ -20,17 +20,28 @@ Schema `orders`: orders, order lines, state history, outbox, processed events.
 Publishes `OrderCreated`, `OrderAccepted`, `OrderReady`, `OrderCancelled{reason}`.
 Consumes `Payment*`, `CourierAssigned`, `Delivery*`.
 
-## Current status — iteration 1 (skeleton)
+## Current status — iteration 2 (state machine + HTTP API)
 | Endpoint | Purpose |
 |---|---|
 | `GET /health/live` | process is up |
-| `GET /health/ready` | ready to serve (DB/broker checks added later) |
-| `GET /api/v1/orders` | placeholder `{ "items": [] }`, header `X-Instance` |
+| `GET /health/ready` | database reachable (`SELECT 1`) |
+| `POST /api/v1/orders` | create order (`Idempotency-Key` required) |
+| `GET /api/v1/orders` | list orders (paginated, filtered by `status`) |
+| `GET /api/v1/orders/:id` | get full order (lines + history) |
+| `POST /api/v1/orders/:id/accept` | staff: PAID → ACCEPTED |
+| `POST /api/v1/orders/:id/reject` | staff: PAID → CANCELLED |
+| `POST /api/v1/orders/:id/ready` | staff: ACCEPTED → READY_FOR_PICKUP |
+| `POST /api/v1/orders/:id/cancel` | customer/admin: → CANCELLED |
+
+- **Auth**: temporary headers `X-User-Id` / `X-User-Role` (Keycloak JWT in step 4).
+- **Catalog**: stubbed (fixed 19.99 EUR per item, real call in iteration 3).
+- **Outbox**: rows written in the same transaction, relay to RabbitMQ in iteration 3.
+- **Migrations**: SQL files in `migrations/`, applied at startup.
 
 Runs with 2 replicas in the target deployment.
 
 ## Run
 ```bash
-npm install && npm run dev        # local, port 3000
+npm install && npm run dev        # local, port 3000 (needs DATABASE_URL)
 docker compose up -d --build order-service
 ```

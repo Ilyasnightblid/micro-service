@@ -14,6 +14,27 @@ x-node-service: &node-service
 # the Docker provider and removes a replica failing /health/ready from the load balancer until it recovers.
 
 services:
+  postgres:
+    image: postgres:16.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-shop_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shop_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-shop}
+      ORDERS_DB_PASSWORD: ${ORDERS_DB_PASSWORD:-orders_pass}
+      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:-catalog_pass}
+      PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:-payment_pass}
+      DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:-delivery_pass}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./infra/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
   traefik:
     image: traefik:${TRAEFIK_VERSION:-v3.7.17}
     restart: unless-stopped
@@ -41,6 +62,11 @@ services:
   order-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: order-service } }
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://orders_svc:${ORDERS_DB_PASSWORD:-orders_pass}@postgres:5432/${POSTGRES_DB:-shop}?search_path=orders
     labels:
       traefik.enable: "true"
       traefik.http.routers.orders.rule: PathPrefix(`/api/v1/orders`)
@@ -90,3 +116,6 @@ services:
   notification-service:
     <<: *node-service
     build: { context: ., args: { SERVICE: notification-service } }
+
+volumes:
+  pg_data:
