@@ -14,7 +14,7 @@ Prometheus is queried on `127.0.0.1:9090`, the RabbitMQ API on `127.0.0.1:15672`
 |---|---|---|
 | 1 | `exp1-concurrency/run.sh` | ~5 min |
 | 2 | `exp2-load/run.sh` | ~12 min |
-| 3 | `exp3-failure/run.sh [1\|2\|3\|4]` | ~12 min |
+| 3 | `exp3-failure/run.sh [1\|2\|3\|4\|5]` | ~15 min (procedure and results: `exp3-failure/README.md`) |
 | 4 | `exp4-rbac/run.sh` | ~1 min |
 | 5 | `exp5-update/run.sh` | ~8 min (clean committed checkout: it builds v1.1.0 from `HEAD` + `v1.1.0.patch`) |
 
@@ -41,7 +41,9 @@ While k6 creates 5 orders/s: run 1 stops payment-service for 60 s (orders stay P
 `payment.events`, all PAID within 60 s after the restart, no double charge); run 2 makes the provider unavailable for
 60 s (orders cancelled `PAYMENT_FAILED`, stock released, compensation counted); run 3 kills an order-service replica
 (Traefik stops routing to it, < 1 % failed requests, healthy again < 30 s); run 4 freezes a replica (health check fails,
-autoheal restarts it). Runs 3 and 4 use `sudo kill` on the container process.
+autoheal restarts it); run 5 stops RabbitMQ for 60 s (services that use it exit and are restarted until it is back,
+unsent events wait in the outboxes, then every order completes). Runs 3 and 4 kill the container process from the
+host (root or sudo). Step-by-step procedure, manual variants and measured results: `exp3-failure/README.md`.
 
 ## 4. Role-based access control
 `exp4-rbac/test_rbac.py` (pytest): courier accepts an order (403), customer ends a delivery (403), courier B ends the

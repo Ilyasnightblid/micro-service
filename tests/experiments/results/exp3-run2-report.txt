@@ -1,0 +1,11 @@
+[11:17:25] Run 2: payment provider unavailable for 60 s
+[11:18:05] provider down
+[11:19:16] provider back
+## states of the orders created during the outage (expected CANCELLED / PAYMENT_FAILED)
+CANCELLED | PAYMENT_FAILED | 149
+PAID | - | 206
+## all orders of run 2
+CANCELLED | PAYMENT_FAILED | 193
+PAID | - | 587
+## reservations of payment-failed orders not released (must be 0)
+0

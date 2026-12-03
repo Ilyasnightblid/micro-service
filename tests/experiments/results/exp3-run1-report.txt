@@ -1,0 +1,8 @@
+[11:14:09] Run 1: payment-service stopped for 60 s
+[11:14:42] payment-service stopped
+backlog in payment.events:  93
+[11:15:45] payment-service started
+[11:15:56] backlog processed 11 s after the restart
+## order states (orders created during run 1)
+PAID | - | 930
+## double charges (must be empty)
