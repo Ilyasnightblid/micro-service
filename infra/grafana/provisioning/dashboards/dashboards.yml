@@ -1,0 +1,9 @@
+# Dashboards loaded from infra/grafana/dashboards (versioned in git, read-only in the UI).
+apiVersion: 1
+providers:
+  - name: shop
+    folder: Shop
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

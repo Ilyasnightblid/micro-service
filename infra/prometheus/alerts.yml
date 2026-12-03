@@ -1,0 +1,64 @@
+# Alert rules (shown in Prometheus and in Grafana > Alerting). Thresholds are the demo targets of section 1.4.
+groups:
+  - name: shop
+    rules:
+      # A service with no healthy replica (stopped, crashed or not answering /metrics).
+      - alert: ServiceDown
+        expr: |
+          (
+              label_replace(vector(1), "job", "order-service", "", "")
+            or label_replace(vector(1), "job", "catalog-service", "", "")
+            or label_replace(vector(1), "job", "payment-service", "", "")
+            or label_replace(vector(1), "job", "delivery-service", "", "")
+            or label_replace(vector(1), "job", "notification-service", "", "")
+          ) unless on (job) (up == 1)
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: '{{ $labels.job }} has no healthy replica'
+
+      # A message failed 3 times: the admin inspects and replays it (operations guide).
+      - alert: DeadLetterQueueNotEmpty
+        expr: sum by (queue) (rabbitmq_detailed_queue_messages{queue=~".+\\.dlq"}) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: '{{ $value }} message(s) in {{ $labels.queue }}'
+
+      - alert: OrderCreationLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="order-service",method="POST",route="/api/v1/orders"}[1m]))) > 0.5
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: 'p95 of POST /api/v1/orders is {{ $value | humanizeDuration }} (target < 500 ms)'
+
+      - alert: StatusQueryLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="order-service",method="GET",route="/api/v1/orders/:orderId"}[1m]))) > 0.2
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: 'p95 of GET /api/v1/orders/{id} is {{ $value | humanizeDuration }} (target < 200 ms)'
+
+      - alert: TransitionLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{method="POST",route=~"/api/v1/(orders/:orderId|deliveries/:deliveryId)/.+"}[1m]))) > 0.3
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: 'p95 of staff/courier transitions is {{ $value | humanizeDuration }} (target < 300 ms)'
+
+      - alert: PropagationDelayHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(order_state_propagation_seconds_bucket[1m]))) > 2
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: 'p95 state propagation delay is {{ $value | humanizeDuration }} (target < 2 s)'
+
+      - alert: OrdersWaitingForCourier
+        expr: max(orders_waiting_for_courier) > 0
+        for: 10m
+        labels: { severity: info }
+        annotations:
+          summary: '{{ $value }} order(s) ready for pickup have waited 10 min for a free courier'
