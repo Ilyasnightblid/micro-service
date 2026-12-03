@@ -1,108 +1,86 @@
 /**
- * Payment provider simulator.
- * Accepts charge and refund requests with configurable failure injection.
- * Idempotent by Idempotency-Key header: a repeated key returns the first result.
+ * Simulated external payment provider (api/openapi/payment-simulator.yaml). Not a business service.
+ * POST /charges and POST /refunds, idempotent by Idempotency-Key (the payment-service sends the orderId):
+ * a repeated key on the same endpoint returns the first result without charging or refunding again.
+ * Failures are injected with environment variables (restart the container to change them):
+ *   FAILURE_RATE (share of 503), DECLINE_RATE (share of 402 on charges), LATENCY_MS, OUTAGE=true (always 503).
  */
 
-import Fastify from 'fastify';
+import Fastify, { LogController } from 'fastify';
 import { randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 
 const SERVICE = 'payment-simulator';
 const PORT = Number(process.env.PORT ?? 3000);
-
 const FAILURE_RATE = Number(process.env.FAILURE_RATE ?? 0);
 const DECLINE_RATE = Number(process.env.DECLINE_RATE ?? 0);
 const LATENCY_MS = Number(process.env.LATENCY_MS ?? 50);
 const OUTAGE = process.env.OUTAGE === 'true';
 
+type Kind = 'charge' | 'refund';
+type Outcome = { status: 200 | 402 | 503; body: unknown };
+
+/** First final result per endpoint and Idempotency-Key (503 is not stored: the caller may retry). */
+const results: Record<Kind, Map<string, Outcome>> = { charge: new Map(), refund: new Map() };
+
 const app = Fastify({
   logger: { base: { service: SERVICE, instance: hostname() } },
+  logController: new LogController({ requestIdLogLabel: 'correlationId' }),
   requestIdHeader: false,
   genReqId: () => randomUUID(),
-  requestIdLogLabel: 'correlationId',
 });
 
-// In-memory idempotency store (sufficient for a simulator).
-const idempotencyStore = new Map<string, { status: number; body: unknown }>();
+const bodySchema = {
+  type: 'object',
+  required: ['orderId', 'amountCents', 'currency'],
+  additionalProperties: false,
+  properties: {
+    orderId: { type: 'string', format: 'uuid' },
+    amountCents: { type: 'integer', minimum: 1 },
+    currency: { type: 'string', const: 'EUR' },
+  },
+} as const;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+const headersSchema = {
+  type: 'object',
+  required: ['idempotency-key'],
+  properties: { 'idempotency-key': { type: 'string', minLength: 1, maxLength: 100 } },
+} as const;
 
-/** Simulate latency and decide the outcome based on env-configured rates. */
-async function simulateOutcome(
-  key: string,
-  kind: 'charge' | 'refund',
-): Promise<{ status: number; body: unknown }> {
-  if (LATENCY_MS > 0) await sleep(LATENCY_MS);
+async function simulate(kind: Kind, key: string): Promise<Outcome> {
+  const previous = results[kind].get(key);
+  if (previous) return previous;
+  if (LATENCY_MS > 0) await new Promise((r) => setTimeout(r, LATENCY_MS));
+  if (OUTAGE || Math.random() < FAILURE_RATE) return { status: 503, body: { status: 'UNAVAILABLE' } };
+  // A concurrent call with the same key may have finished during the latency.
+  const concurrent = results[kind].get(key);
+  if (concurrent) return concurrent;
 
-  if (OUTAGE || Math.random() < FAILURE_RATE) {
-    return { status: 503, body: { error: 'UNAVAILABLE' } };
-  }
-
-  if (kind === 'charge' && Math.random() < DECLINE_RATE) {
-    const result = {
-      status: 402,
-      body: { providerRef: `ch_${randomUUID().slice(0, 6)}`, status: 'DECLINED' },
-    };
-    idempotencyStore.set(key, result);
-    return result;
-  }
-
-  const prefix = kind === 'charge' ? 'ch' : 'rf';
-  const result = {
-    status: 200,
-    body: { providerRef: `${prefix}_${randomUUID().slice(0, 6)}`, status: 'SUCCEEDED' },
+  const declined = kind === 'charge' && Math.random() < DECLINE_RATE;
+  const outcome: Outcome = {
+    status: declined ? 402 : 200,
+    body: { providerRef: `${kind === 'charge' ? 'ch' : 'rf'}_${randomUUID().slice(0, 8)}`, status: declined ? 'DECLINED' : 'SUCCEEDED' },
   };
-  idempotencyStore.set(key, result);
-  return result;
+  results[kind].set(key, outcome);
+  return outcome;
 }
 
-app.get('/health/live', { logLevel: 'silent' }, async () => ({ status: 'up' }));
+for (const kind of ['charge', 'refund'] as const) {
+  app.post<{ Headers: { 'idempotency-key': string } }>(
+    kind === 'charge' ? '/charges' : '/refunds',
+    { schema: { headers: headersSchema, body: bodySchema } },
+    async (req, reply) => {
+      const outcome = await simulate(kind, req.headers['idempotency-key']);
+      req.log.info({ kind, key: req.headers['idempotency-key'], status: outcome.status }, 'Provider call');
+      reply.code(outcome.status);
+      return outcome.body;
+    },
+  );
+}
+
 app.get('/health', { logLevel: 'silent' }, async () => ({ status: 'up' }));
-
-app.post<{ Body: { orderId: string; amountCents: number; currency: string } }>(
-  '/charges',
-  async (req, reply) => {
-    const key = req.headers['idempotency-key'] as string | undefined;
-    if (!key) {
-      reply.code(400);
-      return { error: 'Idempotency-Key header required' };
-    }
-
-    const cached = idempotencyStore.get(key);
-    if (cached) {
-      reply.code(cached.status);
-      return cached.body;
-    }
-
-    const result = await simulateOutcome(key, 'charge');
-    reply.code(result.status);
-    return result.body;
-  },
-);
-
-app.post<{ Body: { orderId: string; amountCents: number; currency: string } }>(
-  '/refunds',
-  async (req, reply) => {
-    const key = req.headers['idempotency-key'] as string | undefined;
-    if (!key) {
-      reply.code(400);
-      return { error: 'Idempotency-Key header required' };
-    }
-
-    const cached = idempotencyStore.get(key);
-    if (cached) {
-      reply.code(cached.status);
-      return cached.body;
-    }
-
-    const result = await simulateOutcome(key, 'refund');
-    reply.code(result.status);
-    return result.body;
-  },
-);
+app.get('/health/live', { logLevel: 'silent' }, async () => ({ status: 'up' }));
+app.get('/health/ready', { logLevel: 'silent' }, async () => ({ status: 'ready' }));
 
 const shutdown = async () => {
   await app.close();

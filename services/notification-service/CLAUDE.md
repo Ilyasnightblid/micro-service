@@ -13,4 +13,5 @@ Stateless consumer of every customer-facing event. "Sends" an e-mail/SMS by writ
 - Metric `notifications_sent_total{event_type}`.
 
 ## Status
-Iteration 1: health only. Next (iteration 3): consumer.
+Implemented: consumer of the 11 events with in-memory dedup, one JSON alert line per event,
+`notifications_sent_total` metric.

@@ -1,47 +1,36 @@
 /**
- * Notification-service entry point.
- * Stateless consumer: subscribes to all business events via RabbitMQ,
- * logs a structured JSON line per notification (channel, recipient role, order, event).
- * No database, no public API beyond health checks.
+ * Notification-service entry point: stateless consumer of every customer-facing event.
+ * Each event produces one simulated alert (structured JSON log line). No database, no public API:
+ * only /health/live, /health/ready (broker connected) and /metrics on the backend network.
  */
 
-import Fastify from 'fastify';
-import { randomUUID } from 'node:crypto';
-import { hostname } from 'node:os';
-import { setupMessaging, startConsumer } from './messaging.js';
+import Fastify, { LogController } from 'fastify';
+import { serviceOptions, registerHttpBasics, connectMessaging } from '@shop/common';
+import { notify, RecentIds, NOTIFICATION_BINDINGS } from './notifications.js';
 
 const SERVICE = 'notification-service';
 const PORT = Number(process.env.PORT ?? 3000);
 const AMQP_URL = process.env.AMQP_URL ?? 'amqp://shop:shop_secret@localhost:5672';
 
-const app = Fastify({
-  logger: { base: { service: SERVICE, instance: hostname() } },
-  requestIdHeader: false,
-  genReqId: (req) => {
-    const id = req.headers['x-correlation-id'];
-    return typeof id === 'string' && /^[\w.-]{1,64}$/.test(id) ? id : randomUUID();
-  },
-  requestIdLogLabel: 'correlationId',
+const app = Fastify(serviceOptions(SERVICE, LogController));
+
+const messaging = await connectMessaging({
+  url: AMQP_URL,
+  logger: app.log,
+  queue: 'notification.events',
+  bindings: NOTIFICATION_BINDINGS,
 });
+registerHttpBasics(app, SERVICE, async () => messaging.isConnected());
 
-// Echo correlation id on every response.
-app.addHook('onSend', async (req, reply) => {
-  reply.header('x-correlation-id', req.id);
-});
+const recent = new RecentIds(10_000);
+await messaging.consume(
+  async (event) => notify(event, app.log.child({ correlationId: event.correlationId })),
+  async (event) => recent.seen(event.eventId),
+);
 
-// --- RabbitMQ ---
-const { connection: amqpConn, channel } = await setupMessaging(AMQP_URL, app.log);
-startConsumer(channel, app.log);
-
-// --- Health checks ---
-app.get('/health/live', { logLevel: 'silent' }, async () => ({ status: 'up' }));
-app.get('/health/ready', { logLevel: 'silent' }, async () => ({ status: 'ready' }));
-
-// --- Graceful shutdown ---
 const shutdown = async () => {
   await app.close();
-  try { await channel.close(); } catch { /* already closing */ }
-  try { await amqpConn.close(); } catch { /* already closing */ }
+  await messaging.close();
   process.exit(0);
 };
 process.once('SIGTERM', shutdown);

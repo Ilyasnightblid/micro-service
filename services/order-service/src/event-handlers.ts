@@ -1,26 +1,20 @@
 /**
- * Event handlers for the order-service consumer.
- * Each incoming event applies a state transition via the state machine.
- * PaymentRefunded is special: no state change, only a history row.
+ * Events consumed by the order-service (queue order.events). The order-service is the only owner of the
+ * order state (ADR-01): each event is applied only if it is a valid transition from the current state.
+ * A late or repeated event (e.g. CourierAssigned on a CANCELLED order) is acknowledged, logged and counted
+ * as stale without changing anything. PaymentRefunded only adds a history row.
+ * Dedup (processed_events), state change, history and outbox are written in one transaction.
  */
 
 import type pg from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
-import type { EventEnvelope } from './messaging.js';
+import { buildEvent, writeOutbox, type EventEnvelope } from '@shop/common';
 import { nextState, type TransitionAction } from './state-machine.js';
 import type { OrderState, CancellationReason } from './types.js';
-import { randomUUID } from 'node:crypto';
+import { orderTransitions, ordersCancelled, staleEvents, propagationDelay } from './metrics.js';
 
-interface OrderRow {
-  id: string;
-  state: string;
-  version: number;
-  delivery_address: unknown;
-  customer_id: string;
-}
-
-/** Map event type → state machine action. */
-const EVENT_ACTION_MAP: Record<string, TransitionAction> = {
+/** Event type -> state machine action. */
+const EVENT_ACTION: Record<string, TransitionAction> = {
   PaymentSucceeded: 'payment_succeeded',
   PaymentFailed: 'payment_failed',
   CourierAssigned: 'courier_assigned',
@@ -29,113 +23,90 @@ const EVENT_ACTION_MAP: Record<string, TransitionAction> = {
   DeliveryFailed: 'delivery_failed',
 };
 
-/**
- * Handle an incoming event: apply the transition, write history + outbox + dedup
- * in one transaction. Stale events on a final or incompatible state are acked silently.
- */
-export async function handleOrderEvent(
-  event: EventEnvelope,
-  pool: pg.Pool,
-  logger: FastifyBaseLogger,
-): Promise<void> {
-  // PaymentRefunded: no state change, add a history row.
-  if (event.type === 'PaymentRefunded') {
-    await handlePaymentRefunded(event, pool, logger);
-    return;
-  }
+/** Routing keys bound to order.events. */
+export const ORDER_BINDINGS = [
+  'payment.succeeded',
+  'payment.failed',
+  'payment.refunded',
+  'courier.assigned',
+  'delivery.started',
+  'delivery.completed',
+  'delivery.failed',
+];
 
-  const action = EVENT_ACTION_MAP[event.type];
-  if (!action) {
-    logger.warn({ type: event.type }, 'Unknown event type, acking');
-    return;
-  }
-
+export async function handleOrderEvent(event: EventEnvelope, pool: pg.Pool, logger: FastifyBaseLogger): Promise<void> {
+  const log = logger.child({ correlationId: event.correlationId, orderId: event.orderId, eventType: event.type });
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
 
-    // Dedup: insert processed_events (fails on duplicate → rollback → already handled).
-    await client.query(
-      'INSERT INTO processed_events (event_id) VALUES ($1)',
+    // Dedup inside the transaction: a concurrent copy of the same event waits here, then finds it processed.
+    const { rowCount: firstTime } = await client.query(
+      'INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING',
       [event.eventId],
     );
+    if (!firstTime) {
+      await client.query('ROLLBACK');
+      log.info('Duplicate event ignored');
+      return;
+    }
 
-    const { rows: [order] } = await client.query<OrderRow>(
-      'SELECT id, state, version, delivery_address, customer_id FROM orders WHERE id = $1 FOR UPDATE',
+    // Lock the order: an HTTP transition racing with this event loses its conditional update and gets 409.
+    const { rows: [order] } = await client.query<{ id: string; state: OrderState; version: number }>(
+      'SELECT id, state, version FROM orders WHERE id = $1 FOR UPDATE',
       [event.orderId],
     );
-
     if (!order) {
-      logger.warn({ orderId: event.orderId, type: event.type }, 'Order not found, acking stale event');
       await client.query('COMMIT');
+      staleEvents.inc({ type: event.type });
+      log.warn('stale_event: unknown order');
       return;
     }
 
-    const result = nextState(order.state as OrderState, action, 'admin');
-
-    if (!result.allowed) {
-      // Stale event (order already in a final state or incompatible state): ack and log.
-      logger.info(
-        { orderId: event.orderId, type: event.type, currentState: order.state },
-        'Stale event, transition not allowed — acking',
+    if (event.type === 'PaymentRefunded') {
+      await client.query(
+        `INSERT INTO order_history (order_id, state, "by", reason) VALUES ($1, $2, 'payment-service', 'PaymentRefunded')`,
+        [order.id, order.state],
       );
       await client.query('COMMIT');
+      log.info('Refund recorded in the order history');
       return;
     }
 
-    // Determine cancellation reason for PaymentFailed.
-    const cancelReason: CancellationReason | null =
-      event.type === 'PaymentFailed' ? 'PAYMENT_FAILED' : null;
+    const action = EVENT_ACTION[event.type];
+    const result = action ? nextState(order.state, action, 'admin') : null;
+    if (!result?.allowed) {
+      await client.query('COMMIT');
+      staleEvents.inc({ type: event.type });
+      log.info({ state: order.state }, 'stale_event: transition not allowed from the current state, acknowledged');
+      return;
+    }
 
-    // Apply the transition with optimistic concurrency.
-    const { rowCount } = await client.query(
+    const reason: CancellationReason | null = result.nextState === 'CANCELLED' ? 'PAYMENT_FAILED' : null;
+    await client.query(
       `UPDATE orders
           SET state = $1, version = version + 1, updated_at = now(),
-              cancellation_reason = COALESCE($5, cancellation_reason)
-        WHERE id = $2 AND state = $3 AND version = $4`,
-      [result.nextState, order.id, order.state, order.version, cancelReason],
+              cancellation_reason = COALESCE($3, cancellation_reason)
+        WHERE id = $2`,
+      [result.nextState, order.id, reason],
     );
-
-    if (rowCount === 0) {
-      // Lost race (another consumer or HTTP request got there first).
-      await client.query('ROLLBACK');
-      logger.info({ orderId: event.orderId, type: event.type }, 'Optimistic lock conflict, will retry');
-      throw new Error('Optimistic lock conflict');
-    }
-
-    // History row.
     await client.query(
-      'INSERT INTO order_history (order_id, state, reason) VALUES ($1, $2, $3)',
-      [order.id, result.nextState, event.type],
+      'INSERT INTO order_history (order_id, state, "by", reason) VALUES ($1, $2, $3, $4)',
+      [order.id, result.nextState, sourceOf(event.type), reason ?? event.type],
     );
-
-    // If the transition produces an event, write it to the outbox.
     if (result.eventType) {
-      const eventPayload: Record<string, unknown> =
-        result.eventType === 'OrderCancelled'
-          ? { reason: cancelReason ?? 'PAYMENT_FAILED', previousState: order.state }
-          : {};
-      const eventId = randomUUID();
-      const envelope = {
-        eventId,
-        type: result.eventType,
-        version: 1,
-        occurredAt: new Date().toISOString(),
-        correlationId: event.correlationId,
-        orderId: event.orderId,
-        payload: eventPayload,
-      };
-      await client.query(
-        'INSERT INTO outbox (event_id, type, routing_key, payload) VALUES ($1, $2, $3, $4)',
-        [eventId, result.eventType, result.routingKey, JSON.stringify(envelope)],
-      );
+      await writeOutbox(client, buildEvent(result.eventType, order.id, event.correlationId, {
+        reason,
+        previousState: order.state,
+      }));
     }
-
     await client.query('COMMIT');
-    logger.info(
-      { orderId: event.orderId, type: event.type, from: order.state, to: result.nextState },
-      'Transition applied',
-    );
+
+    orderTransitions.inc({ from: order.state, to: result.nextState, source: 'event' });
+    if (reason) ordersCancelled.inc({ reason });
+    const delaySeconds = (Date.now() - Date.parse(event.occurredAt)) / 1000;
+    if (Number.isFinite(delaySeconds)) propagationDelay.observe({ type: event.type }, Math.max(0, delaySeconds));
+    log.info({ from: order.state, to: result.nextState }, 'Transition applied');
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;
@@ -144,30 +115,7 @@ export async function handleOrderEvent(
   }
 }
 
-/** PaymentRefunded: no state change, add a history row and record the dedup. */
-async function handlePaymentRefunded(
-  event: EventEnvelope,
-  pool: pg.Pool,
-  logger: FastifyBaseLogger,
-): Promise<void> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query(
-      'INSERT INTO processed_events (event_id) VALUES ($1)',
-      [event.eventId],
-    );
-    await client.query(
-      `INSERT INTO order_history (order_id, state, reason)
-       VALUES ($1, (SELECT state FROM orders WHERE id = $1), 'PaymentRefunded')`,
-      [event.orderId],
-    );
-    await client.query('COMMIT');
-    logger.info({ orderId: event.orderId }, 'PaymentRefunded recorded in history');
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => {});
-    throw err;
-  } finally {
-    client.release();
-  }
+/** Service that produced an event type (written as `by` in the history). */
+function sourceOf(type: string): string {
+  return type.startsWith('Payment') ? 'payment-service' : 'delivery-service';
 }

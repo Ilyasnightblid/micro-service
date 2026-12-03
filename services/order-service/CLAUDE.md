@@ -39,7 +39,6 @@ with `WHERE state = $current AND version = $version`. Every transition: history 
 - Scope: customer sees only `customer_id = token.sub` (else 404); staff and admin see all.
 
 ## Status
-Iteration 2: PostgreSQL migrations, state machine (`nextState`), full HTTP API (create, list, get, accept, reject,
-ready, cancel) with optimistic concurrency and outbox writes. Catalog reservation stubbed (fixed 19.99 EUR per item).
-Auth via headers (`X-User-Id`, `X-User-Role`) until Keycloak (step 4). Next (iteration 3): outbox relay to RabbitMQ,
-event consumers, real catalog reservation call.
+Implemented: migrations, state machine with table-driven tests, full HTTP API with role and scope checks
+(contract x-roles), real catalog reservation (order id derived from the Idempotency-Key), outbox relay and consumer
+(shared `libs/common` messaging), stale-event and propagation metrics. Remaining: nothing in scope.

@@ -1,57 +1,60 @@
 /**
- * Event handlers for catalog-service.
- * OrderCancelled → release the stock reserved by the order (exactly once).
+ * Events consumed by the catalog-service (queue catalog.events).
+ * OrderCancelled -> release the stock reserved by the order, exactly once (invariant I4):
+ * the reservation moves RESERVED -> RELEASED with a conditional update, in the same transaction
+ * as the dedup row and the stock increments.
  */
 
 import type pg from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
-import type { EventEnvelope } from './messaging.js';
+import type { EventEnvelope } from '@shop/common';
+import { releases } from './metrics.js';
 
-export async function handleCatalogEvent(
-  event: EventEnvelope,
-  pool: pg.Pool,
-  logger: FastifyBaseLogger,
-): Promise<void> {
+export const CATALOG_BINDINGS = ['order.cancelled'];
+
+export async function handleCatalogEvent(event: EventEnvelope, pool: pg.Pool, logger: FastifyBaseLogger): Promise<void> {
+  const log = logger.child({ correlationId: event.correlationId, orderId: event.orderId, eventType: event.type });
   if (event.type !== 'OrderCancelled') {
-    logger.warn({ type: event.type }, 'Unknown event type, acking');
+    log.warn('Unexpected event type, acknowledged');
     return;
   }
 
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    const { rowCount: firstTime } = await client.query(
+      'INSERT INTO processed_events (event_id) VALUES ($1) ON CONFLICT DO NOTHING',
+      [event.eventId],
+    );
+    if (!firstTime) {
+      await client.query('ROLLBACK');
+      log.info('Duplicate event ignored');
+      return;
+    }
 
-    // Dedup.
-    await client.query('INSERT INTO processed_events (event_id) VALUES ($1)', [event.eventId]);
-
-    // Release: only if the reservation is currently RESERVED (exactly once).
-    const { rows: [reservation] } = await client.query<{
-      id: string;
-    }>(
+    const { rows: [reservation] } = await client.query<{ id: string }>(
       `UPDATE reservations SET status = 'RELEASED', released_at = now()
         WHERE order_id = $1 AND status = 'RESERVED'
         RETURNING id`,
       [event.orderId],
     );
-
     if (reservation) {
-      // Add back the quantities.
-      const { rows: lines } = await client.query<{ variant_id: string; quantity: number }>(
-        'SELECT variant_id, quantity FROM reservation_lines WHERE reservation_id = $1',
+      // Increment in variant order (same lock order as reservations).
+      await client.query(
+        `UPDATE variants v SET stock = v.stock + l.quantity
+           FROM (SELECT variant_id, quantity FROM reservation_lines WHERE reservation_id = $1 ORDER BY variant_id) l
+          WHERE v.variant_id = l.variant_id`,
         [reservation.id],
       );
-      for (const line of lines) {
-        await client.query(
-          'UPDATE variants SET stock = stock + $2 WHERE variant_id = $1',
-          [line.variant_id, line.quantity],
-        );
-      }
-      logger.info({ orderId: event.orderId }, 'Stock released for cancelled order');
-    } else {
-      logger.info({ orderId: event.orderId }, 'No reservation to release (unknown order or already released)');
     }
-
     await client.query('COMMIT');
+
+    if (reservation) {
+      releases.inc();
+      log.info('Stock released');
+    } else {
+      log.info('No reservation to release (unknown order or already released)');
+    }
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
     throw err;

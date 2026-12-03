@@ -4,16 +4,19 @@
  */
 
 /** All possible order states. Final: DELIVERED, CANCELLED, DELIVERY_FAILED. */
-export type OrderState =
-  | 'PENDING_PAYMENT'
-  | 'PAID'
-  | 'ACCEPTED'
-  | 'READY_FOR_PICKUP'
-  | 'ASSIGNED'
-  | 'IN_DELIVERY'
-  | 'DELIVERED'
-  | 'CANCELLED'
-  | 'DELIVERY_FAILED';
+export const ORDER_STATES = [
+  'PENDING_PAYMENT',
+  'PAID',
+  'ACCEPTED',
+  'READY_FOR_PICKUP',
+  'ASSIGNED',
+  'IN_DELIVERY',
+  'DELIVERED',
+  'CANCELLED',
+  'DELIVERY_FAILED',
+] as const;
+
+export type OrderState = (typeof ORDER_STATES)[number];
 
 /** Reason stored when an order is cancelled. */
 export type CancellationReason =

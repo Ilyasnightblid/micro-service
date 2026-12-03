@@ -1,68 +1,60 @@
 /**
- * Delivery-service entry point.
- * Manages courier assignments and delivery lifecycle.
- * Consumes: OrderReady, OrderCancelled.
- * Produces: CourierAssigned, DeliveryStarted, DeliveryCompleted, DeliveryFailed (via outbox).
+ * Delivery-service entry point: couriers, automatic assignment and delivery progress.
+ * Consumes OrderReady and OrderCancelled; publishes CourierAssigned and Delivery* through the outbox.
  */
 
-import Fastify from 'fastify';
-import { randomUUID } from 'node:crypto';
-import { hostname } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import Fastify, { LogController } from 'fastify';
+import {
+  serviceOptions, registerHttpBasics, registerAuth, connectMessaging, processedEventsDedup,
+} from '@shop/common';
 import { config } from './config.js';
 import { createPool, runMigrations } from './db.js';
-import { setupMessaging, startOutboxRelay, startConsumer } from './messaging.js';
-import { handleDeliveryEvent } from './event-handlers.js';
+import { handleDeliveryEvent, DELIVERY_BINDINGS } from './event-handlers.js';
 import { deliveryRoutes } from './routes/deliveries.js';
-import { registerAuth } from '@shop/common';
+import { runAssignmentSweep } from './assignment.js';
+import { assignments, registerStateGauges } from './metrics.js';
 
 const SERVICE = 'delivery-service';
-const __dirname = dirname(fileURLToPath(import.meta.url));
+const SWEEP_INTERVAL_MS = 5000;
 
-const app = Fastify({
-  logger: { base: { service: SERVICE, instance: hostname() } },
-  requestIdHeader: false,
-  genReqId: (req) => {
-    const id = req.headers['x-correlation-id'];
-    return typeof id === 'string' && /^[\w.-]{1,64}$/.test(id) ? id : randomUUID();
-  },
-  requestIdLogLabel: 'correlationId',
-});
-
-// Echo correlation id on every response.
-app.addHook('onSend', async (req, reply) => {
-  reply.header('x-correlation-id', req.id);
-});
-
-// --- Database ---
+const app = Fastify(serviceOptions(SERVICE, LogController));
 const pool = createPool(config.databaseUrl);
-await runMigrations(pool, join(__dirname, '..', 'migrations'));
 
-// --- RabbitMQ ---
-const { connection: amqpConn, channel } = await setupMessaging(config.amqpUrl, app.log);
-const relayTimer = startOutboxRelay(channel, pool, app.log);
-startConsumer(channel, pool, handleDeliveryEvent, app.log);
+await runMigrations(pool, 'migrations');
 
-// --- JWT authentication ---
-await registerAuth(app, { jwksUri: config.jwksUri, issuer: config.jwtIssuer });
-
-// --- HTTP routes ---
-await deliveryRoutes(app, { pool });
-
-// --- Health checks ---
-app.get('/health/live', { logLevel: 'silent' }, async () => ({ status: 'up' }));
-app.get('/health/ready', { logLevel: 'silent' }, async () => {
-  await pool.query('SELECT 1');
-  return { status: 'ready' };
+const messaging = await connectMessaging({
+  url: config.amqpUrl,
+  logger: app.log,
+  queue: 'delivery.events',
+  bindings: DELIVERY_BINDINGS,
 });
 
-// --- Graceful shutdown ---
+registerHttpBasics(app, SERVICE, async () => {
+  await pool.query('SELECT 1');
+  return messaging.isConnected();
+});
+registerStateGauges(pool);
+await registerAuth(app, { jwksUri: config.jwksUri, issuer: config.jwtIssuer, audience: config.jwtAudience });
+await app.register(deliveryRoutes, { pool });
+
+messaging.startOutboxRelay(pool);
+await messaging.consume((event) => handleDeliveryEvent(event, pool, app.log), processedEventsDedup(pool));
+
+// Safety net for waiting orders (see runAssignmentSweep).
+let sweeping = false;
+const sweepTimer = setInterval(() => {
+  if (sweeping) return;
+  sweeping = true;
+  runAssignmentSweep(pool, app.log)
+    .then((made) => { if (made > 0) assignments.inc(made); })
+    .catch((err) => app.log.error({ err }, 'Assignment sweep failed'))
+    .finally(() => { sweeping = false; });
+}, SWEEP_INTERVAL_MS);
+
 const shutdown = async () => {
-  clearInterval(relayTimer);
+  clearInterval(sweepTimer);
   await app.close();
-  try { await channel.close(); } catch { /* already closing */ }
-  try { await amqpConn.close(); } catch { /* already closing */ }
+  await messaging.close();
   await pool.end();
   process.exit(0);
 };

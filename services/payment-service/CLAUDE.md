@@ -24,4 +24,5 @@ Not responsible for the order state: it only publishes Payment* events.
 - Scope: customer sees only transactions whose `customer_id = token.sub` (else 404); admin sees all.
 
 ## Status
-Iteration 1: health + placeholder. Next (iteration 3): consumers, provider client, simulator container.
+Implemented: charge/refund with bounded retries, resumable handlers (eventId marked processed last), advisory
+lock per order (I3 under races), read API with scope, `payments_total` and `compensations_total` metrics.

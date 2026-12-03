@@ -1,6 +1,8 @@
 # Dependencies & build output
 node_modules/
 dist/
+dist-test/
+__pycache__/
 coverage/
 
 # Secrets & local config

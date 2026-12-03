@@ -1,83 +1,47 @@
 /**
- * HTTP client for the payment provider (simulator).
- * Charge: POST /charges, Refund: POST /refunds.
- * Idempotency-Key = orderId. Timeout 5 s, 3 attempts (retry on 503/timeout after 1 s, 2 s).
+ * HTTP client of the payment provider (simulated, api/openapi/payment-simulator.yaml).
+ * Charge: POST /charges, refund: POST /refunds, both with Idempotency-Key = orderId, so a retried call
+ * never charges or refunds twice. Timeout 5 s, 3 attempts in total (retries after 1 s and 2 s) on
+ * 503 / timeout / network error. 402 DECLINED is final.
  */
 
 import { config } from './config.js';
 
-export interface ProviderResult {
-  providerRef: string;
-  status: 'SUCCEEDED' | 'DECLINED';
-}
-
 const TIMEOUT_MS = 5000;
-const RETRY_DELAYS = [1000, 2000];
+const RETRY_DELAYS_MS = [1000, 2000];
 
-async function callProvider(
-  path: string,
-  body: { orderId: string; amountCents: number; currency: string },
-  idempotencyKey: string,
-): Promise<{ ok: true; result: ProviderResult } | { ok: false; reason: 'DECLINED' | 'PROVIDER_UNAVAILABLE' }> {
-  const url = `${config.paymentProviderUrl}${path}`;
-  let lastError: unknown;
+export type ProviderResult =
+  | { ok: true; providerRef: string; attempts: number }
+  | { ok: false; reason: 'DECLINED' | 'PROVIDER_UNAVAILABLE'; attempts: number };
 
-  for (let attempt = 0; attempt < 3; attempt++) {
+async function callProvider(path: '/charges' | '/refunds', orderId: string, amountCents: number, currency: string): Promise<ProviderResult> {
+  for (let attempt = 1; ; attempt++) {
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-
-      const res = await fetch(url, {
+      const res = await fetch(`${config.paymentProviderUrl}${path}`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Idempotency-Key': idempotencyKey,
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
+        headers: { 'content-type': 'application/json', 'idempotency-key': orderId },
+        body: JSON.stringify({ orderId, amountCents, currency }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-
-      clearTimeout(timer);
-
       if (res.status === 200) {
-        const data = (await res.json()) as ProviderResult;
-        return { ok: true, result: data };
+        const data = (await res.json()) as { providerRef: string };
+        return { ok: true, providerRef: data.providerRef, attempts: attempt };
       }
-      if (res.status === 402) {
-        return { ok: false, reason: 'DECLINED' };
-      }
-      // 503 or other server error: retry.
-      lastError = new Error(`Provider returned ${res.status}`);
-    } catch (err) {
-      lastError = err;
+      if (res.status === 402) return { ok: false, reason: 'DECLINED', attempts: attempt };
+      await res.body?.cancel();
+    } catch {
+      // Timeout or network error: retried like a 503.
     }
-
-    // Wait before retrying (except after the last attempt).
-    if (attempt < RETRY_DELAYS.length) {
-      await new Promise((r) => setTimeout(r, RETRY_DELAYS[attempt]));
-    }
+    if (attempt > RETRY_DELAYS_MS.length) return { ok: false, reason: 'PROVIDER_UNAVAILABLE', attempts: attempt };
+    await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt - 1]));
   }
-
-  return { ok: false, reason: 'PROVIDER_UNAVAILABLE' };
 }
 
-export async function charge(
-  orderId: string,
-  amountCents: number,
-  currency: string,
-): Promise<{ ok: true; result: ProviderResult } | { ok: false; reason: 'DECLINED' | 'PROVIDER_UNAVAILABLE' }> {
-  return callProvider('/charges', { orderId, amountCents, currency }, orderId);
+export function charge(orderId: string, amountCents: number, currency: string): Promise<ProviderResult> {
+  return callProvider('/charges', orderId, amountCents, currency);
 }
 
-export async function refund(
-  orderId: string,
-  amountCents: number,
-  currency: string,
-): Promise<{ ok: true; result: ProviderResult } | { ok: false; reason: 'PROVIDER_UNAVAILABLE' }> {
-  const result = await callProvider('/refunds', { orderId, amountCents, currency }, orderId);
-  if (!result.ok && result.reason === 'DECLINED') {
-    // Refunds should not be declined; treat as unavailable.
-    return { ok: false, reason: 'PROVIDER_UNAVAILABLE' };
-  }
-  return result as { ok: true; result: ProviderResult } | { ok: false; reason: 'PROVIDER_UNAVAILABLE' };
+/** A refund is never declined by the provider; any failure means it is unavailable. */
+export function refund(orderId: string, amountCents: number, currency: string): Promise<ProviderResult> {
+  return callProvider('/refunds', orderId, amountCents, currency);
 }

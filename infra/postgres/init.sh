@@ -1,6 +1,6 @@
 #!/bin/bash
 # Creates one schema + one login role per stateful service (ADR-02: database-per-schema).
-# Runs once at first container start via /docker-entrypoint-initdb.d/.
+# Runs once, at the first start of the container on an empty pg_data volume (/docker-entrypoint-initdb.d/).
 set -e
 
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
@@ -16,16 +16,21 @@ psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-E
   CREATE SCHEMA payment  AUTHORIZATION payment_svc;
   CREATE SCHEMA delivery AUTHORIZATION delivery_svc;
 
+  -- Unqualified table names resolve to the role's own schema (migrations and queries never name it).
+  ALTER ROLE orders_svc   SET search_path = orders;
+  ALTER ROLE catalog_svc  SET search_path = catalog;
+  ALTER ROLE payment_svc  SET search_path = payment;
+  ALTER ROLE delivery_svc SET search_path = delivery;
+
   -- No cross-schema access through public.
   REVOKE ALL ON SCHEMA public FROM PUBLIC;
 EOSQL
 
 # Keycloak uses its own database in the same instance (architecture V2 §2.2).
-psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" <<-EOSQL
-  CREATE DATABASE keycloak;
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
   CREATE ROLE keycloak_svc LOGIN PASSWORD '$KEYCLOAK_DB_PASSWORD';
-  GRANT ALL PRIVILEGES ON DATABASE keycloak TO keycloak_svc;
+  CREATE DATABASE keycloak OWNER keycloak_svc;
 EOSQL
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname keycloak <<-EOSQL
-  GRANT ALL ON SCHEMA public TO keycloak_svc;
+  ALTER SCHEMA public OWNER TO keycloak_svc;
 EOSQL
