@@ -72,7 +72,10 @@ check "payment captured (PAID)" PAID "$(wait_for "$ORDER" PAID "$CUSTOMER")"
 check "courier cannot accept (403)" 403 "$(call POST "/api/v1/orders/$ORDER/accept" "${COURIERS[courier1]}")"
 check "other customer cannot read (404)" 404 "$(call GET "/api/v1/orders/$ORDER" "$CUSTOMER2")"
 check "no token (401)" 401 "$(call GET "/api/v1/orders/$ORDER" '')"
-check "tampered token (401)" 401 "$(call GET "/api/v1/orders/$ORDER" "${CUSTOMER%?}x")"
+# Tamper the first character of the signature: all its 6 bits count (the last one also carries padding bits,
+# so replacing it can leave the decoded signature unchanged).
+SIG="${CUSTOMER##*.}"; FIRST=A; [ "${SIG:0:1}" = A ] && FIRST=B
+check "tampered token (401)" 401 "$(call GET "/api/v1/orders/$ORDER" "${CUSTOMER%.*}.${FIRST}${SIG:1}")"
 check "staff accepts" 200 "$(call POST "/api/v1/orders/$ORDER/accept" "$STAFF")"
 check "staff marks ready" 200 "$(call POST "/api/v1/orders/$ORDER/ready" "$STAFF")"
 check "courier assigned automatically" ASSIGNED "$(wait_for "$ORDER" ASSIGNED "$CUSTOMER")"

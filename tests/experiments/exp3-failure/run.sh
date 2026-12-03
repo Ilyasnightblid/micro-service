@@ -6,8 +6,8 @@
 #   run 2  payment provider unavailable for 60 s (simulator OUTAGE): orders cancelled PAYMENT_FAILED, stock released
 #   run 3  one order-service replica killed: Traefik stops routing to it (< 1 % failed requests), back healthy < 30 s
 #   run 4  one order-service replica frozen (SIGSTOP): unhealthy, restarted by autoheal
-#   run 5  RabbitMQ stopped for 60 s: the services that use it exit and are restarted by Docker until it is back;
-#          unsent events wait in the outboxes, then every order completes, no double charge, outboxes drained
+#   run 5  RabbitMQ stopped for 60 s: the APIs keep answering (< 1 % failed requests), services reconnect in the
+#          background; events wait in the outboxes, then every order completes, no double charge, outboxes drained
 # Usage: tests/experiments/exp3-failure/run.sh [1|2|3|4|5]   (default: all). Runs 3 and 4 kill a container process
 # from the host: run as root or with sudo. Procedure and expected results: README.md in this folder.
 set -euo pipefail

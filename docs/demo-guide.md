@@ -263,7 +263,7 @@ Daily dumps: `docker compose exec pg-backup ls -l /backups`.
 | Access control | `tests/experiments/exp4-rbac/run.sh` | 10 / 10 denials with the expected code |
 | Browser login (Authorization Code + PKCE) | log in from the SPA | token with roles, audience `shop-api` |
 | CI | `.github/workflows/ci.yml` (checks, tests, compose validation, secret scan, images to GHCR) | runs on every push |
-| Failure of a workflow step (experiment 3, 5 scenarios incl. broker down) | `bash tests/experiments/exp3-failure/run.sh` | 4 / 5 pass, broker outage consistent but API unavailable (`tests/experiments/exp3-failure/README.md` §4, 2026-12-03) |
+| Failure of a workflow step (experiment 3, 5 scenarios incl. broker down) | `bash tests/experiments/exp3-failure/run.sh` | 5 / 5 pass after the broker-resilience fix: 0 % failed requests with RabbitMQ stopped 60 s (`tests/experiments/exp3-failure/README.md` §4, 2026-12-03) |
 | Experiments 1, 2, 5 (measurements for the report) | `tests/experiments/README.md` | to run on the server |
 
 ## 9. Troubleshooting
