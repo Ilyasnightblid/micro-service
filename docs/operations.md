@@ -53,6 +53,12 @@ quay.io, npm registry) and ports 80/443 are open on its firewall; the client mac
 Without public DNS, add `10.3.16.132 shop.10-3-16-132.sslip.io auth.shop.10-3-16-132.sslip.io grafana.shop.10-3-16-132.sslip.io`
 to their hosts file. To update later: `cd /opt/shop && git pull && bash scripts/deploy.sh --build`.
 
+The server (2 vCPU, 4 GB) reaches the Internet only through the university proxy (`http_proxy`/`https_proxy` in
+`/root/.bashrc`, and in the Docker daemon's systemd drop-in for image pulls). `.sslip.io` must be in `no_proxy`,
+otherwise `curl` sends the smoke test's requests to the proxy and they fail with status `000`. Pulling the GHCR images
+(`scripts/deploy.sh` without `--build`) avoids building through the proxy. Keycloak's heap is capped at 512 MB
+(`JAVA_OPTS_KC_HEAP`) so that the whole stack fits in 4 GB.
+
 ### Test accounts (password = username)
 | Role | Users |
 |---|---|
