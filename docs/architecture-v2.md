@@ -263,8 +263,8 @@ All tools are free and open source. Exact image tags are pinned in docker-compos
 |---|---|---|---|---|
 | Routing and load balancing | Traefik v3 (MIT), single entry point | public APIs, Keycloak, Grafana | Docker provider with exposedByDefault=false; one router per /api/v1 prefix; round robin | Traefik dashboard; requests per replica in Traefik metrics (Exp 2) |
 | Service discovery and replication | Docker DNS + Traefik Docker provider; docker compose --scale | order (2), delivery (2), others (1) | no container_name and no host port on replicated services | scale up and down during a k6 run; a new replica gets traffic without restarting Traefik |
-| Health checks | /health/live (process) and /health/ready (database and broker reachable) | all services | Docker healthcheck on /health/ready every 10 s; Traefik loadBalancer.healthCheck on the same path | stop PostgreSQL: services become unready and leave the pool |
-| Automatic restart | restart: unless-stopped + autoheal container, because Docker alone restarts exited containers but not unhealthy ones | all services | label autoheal=true | kill a process and freeze another; measure the time to healthy (Exp 3) |
+| Health checks | /health/live (process) and /health/ready (database reachable; broker connected for notification-service, which only consumes) | all services | Docker healthcheck on /health/ready every 10 s; Traefik loadBalancer.healthCheck on the same path; a fallback router answers 503 on /api/ when a service has no healthy replica, instead of letting the request reach the SPA | stop PostgreSQL: services become unready and leave the pool |
+| Automatic restart | restart: unless-stopped + autoheal container, because Docker alone restarts exited containers but not unhealthy ones; a lost broker connection is retried inside the service (1 s, doubling up to 10 s) instead of restarting it | all services | label autoheal=true | kill a process and freeze another; measure the time to healthy (Exp 3) |
 | Timeouts and bounded retries | HTTP client timeouts; Traefik retry middleware on GET routes only; RabbitMQ retry queues | Order to Catalog (2 s, no retry on POST); Payment to provider (5 s, 3 attempts, same idempotency key); consumers (3 attempts, then DLQ) | values set by environment variables | Exp 3 and simulator fault injection |
 | Circuit breaker | Not used: there is one synchronous internal call (Order to Catalog), protected by a 2 s timeout and a fast 503 | none | none | none |
 | Saturation | Traefik rateLimit middleware; bounded connection pools; RabbitMQ prefetch | POST /api/v1/orders; all consumers | 50 req/s per client IP on order creation; pool of 10 per replica; prefetch 10 | k6 above the limit receives 429 instead of timeouts |
@@ -275,7 +275,7 @@ All tools are free and open source. Exact image tags are pinned in docker-compos
 | Encryption in transit | TLS at Traefik (mkcert certificate locally, Let's Encrypt on a public VM); plain HTTP inside the private networks (accepted limitation) | edge | HTTP redirected to HTTPS, TLS 1.2 minimum | curl -v shows TLS; port 80 redirects |
 | Data protection | one database role per schema; passwords only in Keycloak; daily pg_dump to a volume | PostgreSQL | REVOKE on other schemas | a cross-schema SELECT fails |
 | Logs | JSON logs on stdout (timestamp, level, service, correlationId, orderId), read with docker compose logs | all containers | json-file log driver with rotation (10 MB, 3 files) | docker compose logs \| grep <correlationId> shows every hop |
-| Metrics and alerts | Prometheus 3 scraping services, Traefik and RabbitMQ; Grafana dashboards and alerts | all | 15 s scrape; alerts on service down, non-empty DLQ, p95 above target | dashboards used in every experiment |
+| Metrics and alerts | Prometheus 3 scraping services, Traefik and RabbitMQ; Grafana dashboards and alerts | all | 15 s scrape; alerts on service down, non-empty DLQ, service disconnected from the broker, p95 above target | dashboards used in every experiment |
 | Correlation | X-Correlation-Id header and correlationId in the message envelope | all | generated if absent, copied to logs, calls and messages | follow one order end to end in the logs |
 | Continuous integration | GitHub Actions: lint, unit tests, image build, docker compose config check | repository | runs on every push and pull request | green pipeline on the tagged commit |
 
@@ -311,7 +311,7 @@ All tools are free and open source. Exact image tags are pinned in docker-compos
 - **Context:** reliable delivery of eleven event types with retries and dead-lettering, at low volume (under 100 messages per second in the demonstration).
 - **Decision:** RabbitMQ 4 (AMQP 0-9-1, MPL 2.0) with one topic exchange, one queue per consumer, retry queues and dead-letter queues.
 - **Alternative considered:** Apache Kafka.
-- **Consequences:** per-message acknowledgement, TTL-based retries and dead-letter queues are built in, and the broker runs in one small container. Events cannot be replayed from a log, which is acceptable because each service keeps its own state.
+- **Consequences:** per-message acknowledgement, TTL-based retries and dead-letter queues are built in, and the broker runs in one small container. Events cannot be replayed from a log, which is acceptable because each service keeps its own state. The HTTP APIs do not depend on the broker: during an outage the services keep answering, new events wait in the outboxes and messages in the durable queues, and each service reconnects in the background (Experiment 3, run 5).
 
 ### ADR-05: Traefik as the single entry point
 
@@ -355,10 +355,12 @@ Each experiment has a versioned script in tests/experiments/, runs on the host d
 
 ### Experiment 3: Failure of a workflow step
 
-- **Method:** while k6 creates 5 orders/s, run 1 stops payment-service for 60 s and starts it again; run 2 makes the payment simulator unavailable for 60 s; run 3 kills one order-service replica.
+- **Method:** while k6 creates 5 orders/s, run 1 stops payment-service for 60 s and starts it again; run 2 makes the payment simulator unavailable for 60 s; run 3 kills one order-service replica; run 4 freezes one order-service replica; run 5 stops RabbitMQ for 60 s.
 - **Expected outcome, run 1:** POST /orders still returns 201 PENDING_PAYMENT, catalog and tracking stay available, and OrderCreated messages wait in payment.events. After the restart every waiting order reaches PAID within 60 s, with no lost message and no double charge.
 - **Expected outcome, run 2:** orders created during the outage end CANCELLED with reason PAYMENT_FAILED after 3 attempts, and their stock is released; the compensation count is reported.
 - **Expected outcome, run 3:** Traefik stops routing to the dead replica with less than 1% failed requests, and the replica is healthy again within 30 s.
+- **Expected outcome, run 4:** the frozen replica fails its health check, Traefik stops routing to it, and autoheal restarts it.
+- **Expected outcome, run 5:** the APIs keep answering with less than 1% failed requests while RabbitMQ is stopped; new orders stay PENDING_PAYMENT with their events in the outboxes, the services reconnect on their own, and after the restart every order reaches PAID with no lost message and no double charge.
 
 ### Experiment 4: Role-based access control
 
