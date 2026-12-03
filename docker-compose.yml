@@ -10,7 +10,7 @@ x-logging: &logging
   driver: json-file
   options: { max-size: 10m, max-file: "3" }
 
-# Common settings of the Node.js services (shared Dockerfile).
+# Docker probes /health/ready (database reachable; notification-service: broker connected); restart: unless-stopped restarts a process that exits,
 # Docker probes /health/ready (database and broker reachable); restart: unless-stopped restarts a process that exits,
 # and autoheal restarts a container that stays unhealthy (Docker alone does not). Traefik only routes to replicas
 # whose /health/ready answers 200.

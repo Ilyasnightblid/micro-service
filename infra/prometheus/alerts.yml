@@ -17,6 +17,14 @@ groups:
         annotations:
           summary: '{{ $labels.job }} has no healthy replica'
 
+      # A service lost RabbitMQ: its API still answers, but events wait in the outbox and the workflow is paused.
+      - alert: BrokerDisconnected
+        expr: min by (job) (amqp_connected) == 0
+        for: 30s
+        labels: { severity: critical }
+        annotations:
+          summary: '{{ $labels.job }} is not connected to RabbitMQ (reconnecting)'
+
       # A message failed 3 times: the admin inspects and replays it (operations guide).
       - alert: DeadLetterQueueNotEmpty
         expr: sum by (queue) (rabbitmq_detailed_queue_messages{queue=~".+\\.dlq"}) > 0

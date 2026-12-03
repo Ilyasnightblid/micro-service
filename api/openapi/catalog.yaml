@@ -199,7 +199,7 @@ paths:
       operationId: ready
       security: []
       responses:
-        '200': { description: Database and broker reachable }
+        '200': { description: Database reachable (the broker is not required, events wait in the outbox) }
         '503': { description: Not ready }
   /metrics:
     get:

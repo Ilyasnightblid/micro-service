@@ -1,0 +1,15 @@
+# Fallback for /api/ when a service has no healthy replica. Traefik then drops that service's routers, and without
+# this router the request would reach the SPA router (priority 1) and get a misleading 404 from nginx.
+# Priority 2: below every service router, above the SPA. The service has no server, so Traefik answers
+# 503 "no available server" (plain text: Traefik OSS cannot return the JSON error body of the contracts).
+http:
+  routers:
+    api-unavailable:
+      rule: PathPrefix(`/api/`)
+      priority: 2
+      entryPoints: [websecure]
+      service: api-unavailable
+  services:
+    api-unavailable:
+      loadBalancer:
+        servers: []

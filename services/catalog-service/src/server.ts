@@ -28,9 +28,11 @@ const messaging = await connectMessaging({
   bindings: CATALOG_BINDINGS,
 });
 
+// Ready = database reachable. The broker is not required: during an outage events wait in the outbox and the
+// queues, the connection is retried in the background (amqp_connected metric, BrokerDisconnected alert).
 registerHttpBasics(app, SERVICE, async () => {
   await pool.query('SELECT 1');
-  return messaging.isConnected();
+  return true;
 });
 await registerAuth(app, {
   jwksUri: config.jwksUri,

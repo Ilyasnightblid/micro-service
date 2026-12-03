@@ -9,13 +9,17 @@
  * Producers never publish directly: they write the event to their `outbox` table in the same transaction
  * as the state change (writeOutbox) and the relay publishes it with publisher confirms (at least once).
  * Consumers store processed eventIds, so a repeated message has no effect.
+ *
+ * Broker outage: the service keeps running (its HTTP API does not need the broker). The connection is retried
+ * in the background (1 s, doubling up to 10 s); meanwhile new events wait in the outbox and messages wait in the
+ * durable queues. Once reconnected, the topology is declared again and consuming resumes.
  */
 
 import amqplib from 'amqplib';
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
 import type { FastifyBaseLogger } from 'fastify';
-import { Counter } from 'prom-client';
+import { Counter, Gauge } from 'prom-client';
 
 export const EXCHANGE = 'shop.events';
 const RETRY_EXCHANGE = 'shop.retry';
@@ -24,6 +28,10 @@ const RETRY_TTL_MS = 5000;
 const MAX_ATTEMPTS = 3;
 const RELAY_INTERVAL_MS = 500;
 const RELAY_BATCH = 100;
+const RECONNECT_MIN_MS = 1000;
+const RECONNECT_MAX_MS = 10_000;
+
+type Connection = Awaited<ReturnType<typeof amqplib.connect>>;
 
 /** Message envelope of every event (api/asyncapi.yaml). */
 export interface EventEnvelope {
@@ -53,6 +61,11 @@ const consumed = new Counter({
   name: 'events_consumed_total',
   help: 'Messages consumed, by outcome (processed, duplicate, retried, dead_lettered, invalid)',
   labelNames: ['queue', 'type', 'outcome'],
+});
+
+const brokerConnected = new Gauge({
+  name: 'amqp_connected',
+  help: '1 while the service is connected to RabbitMQ, 0 while it is reconnecting',
 });
 
 /** Routing key of an event type: OrderCreated -> order.created, CourierAssigned -> courier.assigned. */
@@ -103,71 +116,123 @@ export interface MessagingOptions {
 }
 
 export interface Messaging {
-  /** False once the broker connection is lost (the process then exits and Docker restarts it). */
+  /** True while connected to the broker (false during an outage, while reconnecting in the background). */
   isConnected(): boolean;
   /** Publish the outbox rows of `pool` every 500 ms (several replicas share the work with SKIP LOCKED). */
   startOutboxRelay(pool: Pool): void;
-  /** Consume the queue: dedup, handler, ack after commit, bounded retries, DLQ. */
+  /** Consume the queue: dedup, handler, ack after commit, bounded retries, DLQ. Resumes after a reconnection. */
   consume(handler: EventHandler, isDuplicate: (event: EventEnvelope) => Promise<boolean>): Promise<void>;
   close(): Promise<void>;
 }
 
+/** Publish one message on a confirm channel and wait for the broker confirm. */
+function publishConfirmed(
+  channel: amqplib.ConfirmChannel, exchange: string, routingKey: string, content: Buffer, options: amqplib.Options.Publish,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    channel.publish(exchange, routingKey, content, options, (err) => (err ? reject(err) : resolve()));
+  });
+}
+
+/** Declare the exchanges and, for a consumer, its queue with the retry queue and the DLQ (idempotent). */
+async function declareTopology(channel: amqplib.ConfirmChannel, opts: MessagingOptions): Promise<void> {
+  const { queue } = opts;
+  await channel.assertExchange(EXCHANGE, 'topic', { durable: true });
+  await channel.assertExchange(RETRY_EXCHANGE, 'topic', { durable: true });
+  if (!queue) return;
+  await channel.assertQueue(queue, {
+    durable: true,
+    arguments: { 'x-dead-letter-exchange': RETRY_EXCHANGE, 'x-dead-letter-routing-key': queue },
+  });
+  await channel.assertQueue(`${queue}.retry`, {
+    durable: true,
+    arguments: { 'x-dead-letter-exchange': '', 'x-dead-letter-routing-key': queue, 'x-message-ttl': RETRY_TTL_MS },
+  });
+  await channel.assertQueue(`${queue}.dlq`, { durable: true });
+  await channel.bindQueue(`${queue}.retry`, RETRY_EXCHANGE, queue);
+  for (const key of opts.bindings ?? []) await channel.bindQueue(queue, EXCHANGE, key);
+  await channel.prefetch(PREFETCH);
+}
+
 /**
- * Connect to RabbitMQ, declare the exchanges and the consumer queue with its retry queue and DLQ.
- * A lost connection or channel is not recovered in-process: the service exits with code 1 and Docker
- * restarts it (restart: unless-stopped), which reconnects, redeclares the topology and resumes consuming.
+ * Connect to RabbitMQ and declare the topology. Never throws: when the broker is unreachable (at start-up or
+ * later), the connection is retried in the background and isConnected() stays false until it succeeds.
  */
 export async function connectMessaging(opts: MessagingOptions): Promise<Messaging> {
   const { logger, queue } = opts;
-  const connection = await amqplib.connect(opts.url);
-  const channel = await connection.createConfirmChannel();
-  let connected = true;
+  let connection: Connection | undefined;
+  let channel: amqplib.ConfirmChannel | undefined;
+  let onMessage: ((msg: amqplib.ConsumeMessage, ch: amqplib.ConfirmChannel) => void) | undefined;
   let closing = false;
   let relayTimer: NodeJS.Timeout | undefined;
+  let reconnectTimer: NodeJS.Timeout | undefined;
+  brokerConnected.set(0);
 
-  const onLost = (what: string) => (err?: Error) => {
-    if (closing) return;
-    connected = false;
-    logger.fatal({ err }, `AMQP ${what} lost, exiting so that Docker restarts the service`);
-    process.exit(1);
+  const startConsuming = async (ch: amqplib.ConfirmChannel) => {
+    if (!queue || !onMessage) return;
+    const deliver = onMessage;
+    await ch.consume(queue, (msg) => { if (msg) deliver(msg, ch); });
+    logger.info({ queue }, 'Consumer started');
   };
-  connection.on('error', (err: Error) => logger.error({ err }, 'AMQP connection error'));
-  connection.on('close', onLost('connection'));
-  channel.on('error', (err: Error) => logger.error({ err }, 'AMQP channel error'));
-  channel.on('close', onLost('channel'));
 
-  await channel.assertExchange(EXCHANGE, 'topic', { durable: true });
-  await channel.assertExchange(RETRY_EXCHANGE, 'topic', { durable: true });
+  const setup = async () => {
+    const conn = await amqplib.connect(opts.url);
+    let ch: amqplib.ConfirmChannel | undefined;
+    try {
+      conn.on('error', (err: Error) => logger.error({ err }, 'AMQP connection error'));
+      ch = await conn.createConfirmChannel();
+      ch.on('error', (err: Error) => logger.error({ err }, 'AMQP channel error'));
+      await declareTopology(ch, opts);
+      // Channel or connection closed: drop both and reconnect (only once per channel).
+      const onLost = (what: string) => () => {
+        if (closing || channel !== ch) return;
+        channel = undefined;
+        connection = undefined;
+        brokerConnected.set(0);
+        logger.error(`AMQP ${what} lost, reconnecting in the background (events wait in the outbox)`);
+        conn.close().catch(() => {});
+        scheduleConnect(RECONNECT_MIN_MS);
+      };
+      conn.on('close', onLost('connection'));
+      ch.on('close', onLost('channel'));
+      connection = conn;
+      channel = ch;
+      brokerConnected.set(1);
+      logger.info({ exchange: EXCHANGE, queue, bindings: opts.bindings }, 'AMQP topology ready');
+      await startConsuming(ch);
+    } catch (err) {
+      // Set-up failed: forget this channel first, so that its close event does not schedule a second reconnection.
+      if (ch && channel === ch) { channel = undefined; connection = undefined; brokerConnected.set(0); }
+      await conn.close().catch(() => {});
+      throw err;
+    }
+  };
 
-  if (queue) {
-    await channel.assertQueue(queue, {
-      durable: true,
-      arguments: { 'x-dead-letter-exchange': RETRY_EXCHANGE, 'x-dead-letter-routing-key': queue },
-    });
-    await channel.assertQueue(`${queue}.retry`, {
-      durable: true,
-      arguments: { 'x-dead-letter-exchange': '', 'x-dead-letter-routing-key': queue, 'x-message-ttl': RETRY_TTL_MS },
-    });
-    await channel.assertQueue(`${queue}.dlq`, { durable: true });
-    await channel.bindQueue(`${queue}.retry`, RETRY_EXCHANGE, queue);
-    for (const key of opts.bindings ?? []) await channel.bindQueue(queue, EXCHANGE, key);
-    await channel.prefetch(PREFETCH);
-  }
-  logger.info({ exchange: EXCHANGE, queue, bindings: opts.bindings }, 'AMQP topology ready');
+  const connect = async (delay: number) => {
+    if (closing) return;
+    try {
+      await setup();
+    } catch (err) {
+      const next = Math.min(delay * 2, RECONNECT_MAX_MS);
+      logger.warn({ err: (err as Error).message }, `AMQP broker unreachable, retrying in ${next / 1000} s`);
+      scheduleConnect(next);
+    }
+  };
+  const scheduleConnect = (delay: number) => {
+    if (closing) return;
+    reconnectTimer = setTimeout(() => void connect(delay), delay);
+  };
 
-  /** Publish one message and wait for the broker confirm. */
-  const publishConfirmed = (exchange: string, routingKey: string, content: Buffer, options: amqplib.Options.Publish) =>
-    new Promise<void>((resolve, reject) => {
-      channel.publish(exchange, routingKey, content, options, (err) => (err ? reject(err) : resolve()));
-    });
+  await connect(RECONNECT_MIN_MS);
 
   return {
-    isConnected: () => connected,
+    isConnected: () => channel !== undefined,
 
     startOutboxRelay(pool: Pool) {
       let running = false;
       const relay = async () => {
-        if (running || closing) return;
+        const ch = channel;
+        if (running || closing || !ch) return;   // broker down: the rows stay in the outbox
         running = true;
         const client = await pool.connect().catch((err: Error) => {
           logger.error({ err }, 'Outbox relay: database unavailable');
@@ -183,6 +248,7 @@ export async function connectMessaging(opts: MessagingOptions): Promise<Messagin
             [RELAY_BATCH],
           );
           await Promise.all(rows.map((row) => publishConfirmed(
+            ch,
             EXCHANGE,
             row.routing_key,
             Buffer.from(typeof row.payload === 'string' ? row.payload : JSON.stringify(row.payload)),
@@ -209,14 +275,16 @@ export async function connectMessaging(opts: MessagingOptions): Promise<Messagin
       if (!queue) throw new Error('consume() needs a queue');
       const dlq = `${queue}.dlq`;
 
-      const handle = async (msg: amqplib.ConsumeMessage) => {
+      // A message is acked on the channel it came from. If that channel is lost meanwhile, the ack fails and the
+      // broker redelivers the message after the reconnection (the dedup by eventId makes it harmless).
+      const handle = async (msg: amqplib.ConsumeMessage, channel: amqplib.ConfirmChannel) => {
         let event: EventEnvelope;
         try {
           event = JSON.parse(msg.content.toString()) as EventEnvelope;
           if (!event.eventId || !event.type) throw new Error('not an event envelope');
         } catch (err) {
           logger.error({ err }, 'Invalid message, moved to the DLQ');
-          await publishConfirmed('', dlq, msg.content, { persistent: true, headers: msg.properties.headers });
+          await publishConfirmed(channel, '', dlq, msg.content, { persistent: true, headers: msg.properties.headers });
           channel.ack(msg);
           consumed.inc({ queue, type: 'unknown', outcome: 'invalid' });
           return;
@@ -237,7 +305,7 @@ export async function connectMessaging(opts: MessagingOptions): Promise<Messagin
           const attempts = previousFailures(msg, queue) + 1;
           if (attempts >= MAX_ATTEMPTS) {
             log.error({ err, attempts }, 'Event failed 3 times, moved to the DLQ');
-            await publishConfirmed('', dlq, msg.content, { persistent: true, messageId: event.eventId, headers: msg.properties.headers });
+            await publishConfirmed(channel, '', dlq, msg.content, { persistent: true, messageId: event.eventId, headers: msg.properties.headers });
             channel.ack(msg);
             consumed.inc({ queue, type: event.type, outcome: 'dead_lettered' });
           } else {
@@ -248,17 +316,18 @@ export async function connectMessaging(opts: MessagingOptions): Promise<Messagin
         }
       };
 
-      await channel.consume(queue, (msg) => {
-        if (msg) handle(msg).catch((err) => logger.error({ err }, 'Consumer error'));
-      });
-      logger.info({ queue }, 'Consumer started');
+      onMessage = (msg, ch) => { handle(msg, ch).catch((err) => logger.error({ err }, 'Consumer error')); };
+      // Connected now: consume at once. Otherwise setup() starts consuming after the (re)connection.
+      if (channel) await startConsuming(channel);
     },
 
     async close() {
       closing = true;
+      brokerConnected.set(0);
       if (relayTimer) clearInterval(relayTimer);
-      await channel.close().catch(() => {});
-      await connection.close().catch(() => {});
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      await channel?.close().catch(() => {});
+      await connection?.close().catch(() => {});
     },
   };
 }

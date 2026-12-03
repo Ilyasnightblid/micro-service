@@ -1,33 +1,26 @@
-[11:23:38] Run 5: RabbitMQ stopped for 60 s
-[11:24:16] rabbitmq stopped
+[11:56:23] Run 5: RabbitMQ stopped for 60 s
+[11:56:58] rabbitmq stopped
 ## containers not healthy 20 s into the outage
-catalog-service Up 3 seconds (health: starting)
-delivery-service Up 4 seconds (health: starting)
-delivery-service Up 4 seconds (health: starting)
-notification-service Up 7 seconds (health: starting)
-order-service Up 5 seconds (health: starting)
-order-service Up 4 seconds (health: starting)
-payment-service Up 9 seconds (health: starting)
-pg-backup Up 59 minutes
-rabbitmq Exited (0) 26 seconds ago
-unsent events in the outboxes: 4
-[11:25:24] rabbitmq started
-[11:25:57] every container healthy 33 s after the restart
-[11:26:42] outboxes drained 77 s after the restart (unsent: 2)
+pg-backup Up 2 hours
+rabbitmq Exited (0) 22 seconds ago
+unsent events in the outboxes: 126
+[11:58:00] rabbitmq started
+[11:58:19] every container healthy 19 s after the restart
+[11:59:35] outboxes drained 95 s after the restart (unsent: 0)
 ## order states (orders created during run 5; PENDING_PAYMENT must be 0)
-PAID | - | 439
+PAID | - | 930
 ## double charges (must be empty)
 ## restart counts
 /shop-autoheal-1 0
-/shop-catalog-service-1 7
-/shop-delivery-service-1 7
-/shop-delivery-service-2 7
+/shop-catalog-service-1 0
+/shop-delivery-service-1 0
+/shop-delivery-service-2 0
 /shop-grafana-1 0
 /shop-keycloak-1 0
-/shop-notification-service-1 9
-/shop-order-service-1 8
-/shop-order-service-2 7
-/shop-payment-service-1 8
+/shop-notification-service-1 0
+/shop-order-service-1 0
+/shop-order-service-2 0
+/shop-payment-service-1 0
 /shop-payment-simulator-1 0
 /shop-pg-backup-1 0
 /shop-postgres-1 0
@@ -37,7 +30,7 @@ PAID | - | 439
 /shop-web-1 0
     http_req_failed{kind:create}
     http_req_failed{kind:read}
-    checks_total.......................: 5351   28.703559/s
-    checks_succeeded...................: 45.86% 2454 out of 5351
-    checks_failed......................: 54.13% 2897 out of 5351
-    http_req_failed.........................................................: 53.68% 2897 out of 5396
+    checks_total.......................: 5400    28.879468/s
+    checks_succeeded...................: 100.00% 5400 out of 5400
+    checks_failed......................: 0.00%   0 out of 5400
+    http_req_failed.........................................................: 0.00%  0 out of 5445

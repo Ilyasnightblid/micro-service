@@ -98,5 +98,6 @@ Keycloak authentication and role checks, observability and automatic recovery, d
 rolling update and the experiment scripts. Verified: type checks, unit tests (state machine, JWT validation,
 HTTP conventions, notifications), the full stack in Docker (all containers healthy, `scripts/smoke-test.sh` 28/28,
 browser login through Keycloak with PKCE, experiment 4 RBAC 10/10, automatic recovery after lost broker connections).
-Deployed on the university server (2026-12-03): smoke test 28/28, experiment 3 (failures, incl. broker down) run with
+Deployed on the university server (2026-12-03): smoke test 28/28, experiment 3 (failures, incl. broker down: 0 % failed
+requests since the services reconnect in the background) run with
 results in `tests/experiments/exp3-failure/README.md`. Still to run there: experiments 1, 2 and 5.

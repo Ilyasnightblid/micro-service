@@ -130,7 +130,7 @@ allowed roles; `"msg":"Token rejected"` with the reason). Full automated suite: 
 | **Payment service down** | `docker compose stop payment-service`, place 2–3 orders, wait 30 s, then `docker compose start payment-service` | Orders are still created (201, PENDING_PAYMENT): the shop keeps working. RabbitMQ → Queues → `payment.events`: the messages wait (*Ready* > 0); Grafana *Queue depth* and the **ServiceDown** alert (Prometheus → Alerts, Grafana → Alerting). After the restart the queue empties and every order becomes PAID, without double charge |
 | **Payment provider outage** | `SIM_OUTAGE=true docker compose up -d payment-simulator`, place an order; then `SIM_OUTAGE=false docker compose up -d payment-simulator` | 3 attempts with backoff (1 s, 2 s), then `PaymentFailed`: the order becomes CANCELLED with reason `PAYMENT_FAILED`, the stock is released; payments show `attempts: 3` (journey J4) |
 | **A replica crashes** | `docker exec shop-order-service-1 kill 1` | The other replica keeps serving (Traefik removes the dead one from the pool, a failed GET is retried on the other one); Docker restarts the process: `docker compose ps` shows it healthy again in about 6 s. Grafana *Healthy replicas* dips then recovers |
-| **Lost broker connection** | `docker compose restart rabbitmq` | Services log `"AMQP channel lost, exiting so that Docker restarts the service"`, are restarted and reconnect; messages were durable, nothing is lost |
+| **Broker down** | `docker compose stop rabbitmq`, place 2–3 orders, wait 30 s, then `docker compose start rabbitmq` | The shop keeps answering: orders are created (201, `PENDING_PAYMENT`) and stay there; services log `"AMQP connection lost, reconnecting in the background"`, then `"AMQP broker unreachable, retrying in … s"`; alert **BrokerDisconnected**; the events wait in the outboxes (§7). After the restart they reconnect within 10 s, the outboxes are published and the orders become PAID; nothing lost, nothing charged twice |
 
 The same failures, scripted under load with measurements, and the full procedure to repeat them:
 `tests/experiments/exp3-failure/README.md`.
@@ -192,7 +192,7 @@ Real lines (order-service, payment-service, delivery-service, notification-servi
 | `Duplicate event ignored` | all consumers | repeated message, no effect (dedup by eventId) |
 | `Event failed, retried in 5 s` / `Event failed 3 times, moved to the DLQ` | all consumers | retry queue / dead-letter queue |
 | `Access denied (role)` / `Token rejected` | services with an API | 403 / 401, with the reason |
-| `AMQP … lost, exiting so that Docker restarts the service` | all | broker lost: restart and reconnect |
+| `AMQP … lost, reconnecting in the background` / `AMQP broker unreachable, retrying in … s` | all | broker lost: the API keeps answering, the connection is retried |
 
 ## 5. Metrics, dashboard and alerts
 
@@ -207,7 +207,7 @@ Grafana → Dashboards → **Shop → Shop — order and delivery coordination**
 
 Alerts (Grafana → Alerting → Alert rules, or Prometheus → Alerts): **ServiceDown** (no healthy replica),
 **DeadLetterQueueNotEmpty**, **OrderCreationLatencyHigh**, **StatusQueryLatencyHigh**, **TransitionLatencyHigh**,
-**PropagationDelayHigh**, **OrdersWaitingForCourier**.
+**PropagationDelayHigh**, **OrdersWaitingForCourier**, **BrokerDisconnected**.
 
 Useful Prometheus queries (http://localhost:9090 through the tunnel → Graph):
 ```text
@@ -263,7 +263,7 @@ Daily dumps: `docker compose exec pg-backup ls -l /backups`.
 | Access control | `tests/experiments/exp4-rbac/run.sh` | 10 / 10 denials with the expected code |
 | Browser login (Authorization Code + PKCE) | log in from the SPA | token with roles, audience `shop-api` |
 | CI | `.github/workflows/ci.yml` (checks, tests, compose validation, secret scan, images to GHCR) | runs on every push |
-| Failure of a workflow step (experiment 3, 5 scenarios incl. broker down) | `bash tests/experiments/exp3-failure/run.sh` | 4 / 5 pass, broker outage consistent but API unavailable (`tests/experiments/exp3-failure/README.md` §4, 2026-12-03) |
+| Failure of a workflow step (experiment 3, 5 scenarios incl. broker down) | `bash tests/experiments/exp3-failure/run.sh` | 5 / 5 pass after the broker-resilience fix: 0 % failed requests with RabbitMQ stopped 60 s (`tests/experiments/exp3-failure/README.md` §4, 2026-12-03) |
 | Experiments 1, 2, 5 (measurements for the report) | `tests/experiments/README.md` | to run on the server |
 
 ## 9. Troubleshooting

@@ -102,14 +102,14 @@ Grafana → dashboard **Shop — order and delivery coordination**: healthy repl
 order-service replica, p95 latencies against the targets, propagation delay, transitions, cancellations by reason,
 refunds (compensations), stale events, queue depth and DLQs, consumer outcomes, CPU. Alerts (Grafana → Alerting, or
 Prometheus → Alerts): `ServiceDown`, `DeadLetterQueueNotEmpty`, `OrderCreationLatencyHigh`, `StatusQueryLatencyHigh`,
-`TransitionLatencyHigh`, `PropagationDelayHigh`, `OrdersWaitingForCourier` (rules in `infra/prometheus/alerts.yml`).
+`TransitionLatencyHigh`, `PropagationDelayHigh`, `OrdersWaitingForCourier`, `BrokerDisconnected` (rules in `infra/prometheus/alerts.yml`).
 
 ## 5. Diagnose an unavailable service
 
 1. `docker compose ps`: a service `unhealthy` or `restarting`? `docker compose logs --tail 100 <service>` shows why
-   (database or broker unreachable, migration error, `AMQP connection lost, exiting`).
+   (database or broker unreachable, migration error, `AMQP broker unreachable, retrying`).
 2. Readiness from inside: `docker compose exec <service> wget -qO- http://127.0.0.1:3000/health/ready`
-   (`not_ready` = database or broker unreachable; the replica is out of the Traefik pool until it recovers).
+   (`not_ready` = database unreachable, or the broker for notification-service; the replica is out of the Traefik pool until it recovers).
 3. Dependencies: `docker compose ps postgres rabbitmq keycloak`. When PostgreSQL stops, every stateful service becomes
    unready (ADR-02): restart PostgreSQL, the services recover on their own.
 4. Traefik dashboard (tunnel, port 8080) → HTTP services: servers and their health.
@@ -117,8 +117,9 @@ Prometheus → Alerts): `ServiceDown`, `DeadLetterQueueNotEmpty`, `OrderCreation
    RabbitMQ UI → Queues → `<queue>.dlq` → *Move messages* to `<queue>` (consumers drop duplicates by eventId).
 
 Automatic recovery: a process that exits is restarted by Docker (`restart: unless-stopped`); a container that stays
-unhealthy (frozen process, lost dependency) is restarted by `autoheal`; a lost broker connection makes the service exit
-so that it is restarted and reconnects; pending messages wait in durable queues, unsent events in the outboxes.
+unhealthy (frozen process, lost dependency) is restarted by `autoheal`; a lost broker connection is retried in the
+background while the API keeps answering (alert `BrokerDisconnected`); pending messages wait in durable queues,
+unsent events in the outboxes, and both are processed once the broker is back.
 
 ## 6. Scale a service
 

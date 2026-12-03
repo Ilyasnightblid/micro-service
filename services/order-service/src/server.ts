@@ -27,10 +27,11 @@ const messaging = await connectMessaging({
   bindings: ORDER_BINDINGS,
 });
 
-// Ready = database reachable and broker connected (Traefik routes only to ready replicas).
+// Ready = database reachable. The broker is not required: during an outage events wait in the outbox and the
+// queues, the connection is retried in the background (amqp_connected metric, BrokerDisconnected alert).
 registerHttpBasics(app, SERVICE, async () => {
   await pool.query('SELECT 1');
-  return messaging.isConnected();
+  return true;
 });
 await registerAuth(app, { jwksUri: config.jwksUri, issuer: config.jwtIssuer, audience: config.jwtAudience });
 await app.register(orderRoutes, { pool });

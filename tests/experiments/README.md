@@ -41,8 +41,8 @@ While k6 creates 5 orders/s: run 1 stops payment-service for 60 s (orders stay P
 `payment.events`, all PAID within 60 s after the restart, no double charge); run 2 makes the provider unavailable for
 60 s (orders cancelled `PAYMENT_FAILED`, stock released, compensation counted); run 3 kills an order-service replica
 (Traefik stops routing to it, < 1 % failed requests, healthy again < 30 s); run 4 freezes a replica (health check fails,
-autoheal restarts it); run 5 stops RabbitMQ for 60 s (services that use it exit and are restarted until it is back,
-unsent events wait in the outboxes, then every order completes). Runs 3 and 4 kill the container process from the
+autoheal restarts it); run 5 stops RabbitMQ for 60 s (the APIs keep answering, services reconnect in the background,
+events wait in the outboxes, then every order completes). Runs 3 and 4 kill the container process from the
 host (root or sudo). Step-by-step procedure, manual variants and measured results: `exp3-failure/README.md`.
 
 ## 4. Role-based access control
