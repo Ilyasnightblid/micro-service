@@ -1,0 +1,6 @@
+[11:22:44] Run 4: one order-service replica frozen (autoheal)
+[11:22:44] replica 07f0ff36fc18e1375d4ff9938cfdcd3b356c548a878523c25ed736a717d416a7 frozen
+[11:23:19] unhealthy after 35 s
+[11:23:38] healthy again 54 s after the freeze (autoheal restart)
+03-12-2026 10:21:03 Container /shop-order-service-1 (07f0ff36fc18) found to be restarting - don't restart
+03-12-2026 10:23:20 Container /shop-order-service-1 (07f0ff36fc18) found to be unhealthy - Restarting container now with 10s timeout

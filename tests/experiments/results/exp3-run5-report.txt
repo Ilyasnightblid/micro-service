@@ -1,0 +1,43 @@
+[11:23:38] Run 5: RabbitMQ stopped for 60 s
+[11:24:16] rabbitmq stopped
+## containers not healthy 20 s into the outage
+catalog-service Up 3 seconds (health: starting)
+delivery-service Up 4 seconds (health: starting)
+delivery-service Up 4 seconds (health: starting)
+notification-service Up 7 seconds (health: starting)
+order-service Up 5 seconds (health: starting)
+order-service Up 4 seconds (health: starting)
+payment-service Up 9 seconds (health: starting)
+pg-backup Up 59 minutes
+rabbitmq Exited (0) 26 seconds ago
+unsent events in the outboxes: 4
+[11:25:24] rabbitmq started
+[11:25:57] every container healthy 33 s after the restart
+[11:26:42] outboxes drained 77 s after the restart (unsent: 2)
+## order states (orders created during run 5; PENDING_PAYMENT must be 0)
+PAID | - | 439
+## double charges (must be empty)
+## restart counts
+/shop-autoheal-1 0
+/shop-catalog-service-1 7
+/shop-delivery-service-1 7
+/shop-delivery-service-2 7
+/shop-grafana-1 0
+/shop-keycloak-1 0
+/shop-notification-service-1 9
+/shop-order-service-1 8
+/shop-order-service-2 7
+/shop-payment-service-1 8
+/shop-payment-simulator-1 0
+/shop-pg-backup-1 0
+/shop-postgres-1 0
+/shop-prometheus-1 0
+/shop-rabbitmq-1 0
+/shop-traefik-1 0
+/shop-web-1 0
+    http_req_failed{kind:create}
+    http_req_failed{kind:read}
+    checks_total.......................: 5351   28.703559/s
+    checks_succeeded...................: 45.86% 2454 out of 5351
+    checks_failed......................: 54.13% 2897 out of 5351
+    http_req_failed.........................................................: 53.68% 2897 out of 5396

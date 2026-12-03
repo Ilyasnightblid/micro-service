@@ -62,6 +62,17 @@ docker-compose.yml        full stack (+ docker-compose.letsencrypt.yml for a pub
 ```
 Each folder has a README describing its content and status.
 
+## Deployed instance (university network or VPN)
+| What | Link |
+|---|---|
+| Shop (SPA + API) | https://shop.10-3-16-132.sslip.io/ |
+| Keycloak | https://auth.shop.10-3-16-132.sslip.io/ |
+| Grafana | https://grafana.shop.10-3-16-132.sslip.io/ |
+| Prometheus, RabbitMQ, Traefik dashboard | http://localhost:9090, :15672, :8080 through `ssh -L 9090:127.0.0.1:9090 -L 15672:127.0.0.1:15672 -L 8080:127.0.0.1:8080 root@10.3.16.132` |
+
+Server `10.3.16.132` (Debian 13, 2 vCPU, 4 GB), checkout `/opt/shop`, admin passwords in `/opt/shop/.env`.
+Self-signed certificate: accept the browser warning once per name. Links, accounts and the demo: `docs/demo-guide.md`.
+
 ## Run
 Prerequisites: a Linux host with Docker Engine 24+ (Compose v2.20+), git, curl, jq, openssl; 4 vCPU, 8 GB RAM.
 ```bash
@@ -87,4 +98,5 @@ Keycloak authentication and role checks, observability and automatic recovery, d
 rolling update and the experiment scripts. Verified: type checks, unit tests (state machine, JWT validation,
 HTTP conventions, notifications), the full stack in Docker (all containers healthy, `scripts/smoke-test.sh` 28/28,
 browser login through Keycloak with PKCE, experiment 4 RBAC 10/10, automatic recovery after lost broker connections).
-Still to run on the target server: experiments 1, 2, 3 and 5, whose measurements go to the validation report.
+Deployed on the university server (2026-12-03): smoke test 28/28, experiment 3 (failures, incl. broker down) run with
+results in `tests/experiments/exp3-failure/README.md`. Still to run there: experiments 1, 2 and 5.

@@ -1,0 +1,9 @@
+[11:20:30] Run 3: one order-service replica killed
+[11:21:00] replica 07f0ff36fc18e1375d4ff9938cfdcd3b356c548a878523c25ed736a717d416a7 killed
+[11:21:10] healthy again after 9 s
+    http_req_failed{kind:create}
+    http_req_failed{kind:read}
+    checks_total.......................: 3601   28.340969/s
+    checks_succeeded...................: 99.97% 3600 out of 3601
+    checks_failed......................: 0.02%  1 out of 3601
+    http_req_failed.........................................................: 0.02%  1 out of 3646
