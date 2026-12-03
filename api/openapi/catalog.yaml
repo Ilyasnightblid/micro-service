@@ -1,0 +1,330 @@
+openapi: 3.1.0
+info:
+  title: Catalog & Inventory Service API
+  version: 1.0.0
+  description: |
+    Items, variants (size and colour), stock and reservations. Common rules (authentication, roles, scope,
+    errors, correlation, pagination) are described in order.yaml.
+    Stock is reserved when an order is created (internal call from the Order Service) and released when
+    OrderCancelled is consumed. Stock never becomes negative.
+servers:
+  - url: https://shop.localhost
+    description: Public entry point (Traefik)
+  - url: http://catalog-service:8080
+    description: Backend network (internal paths only)
+tags:
+  - name: items
+  - name: internal
+    description: Not routed by Traefik; reachable only on the backend network.
+paths:
+  /api/v1/items:
+    get:
+      tags: [items]
+      operationId: listItems
+      summary: Browse the catalog (public)
+      security: []
+      parameters:
+        - name: category
+          in: query
+          required: false
+          schema: { type: string, enum: [TSHIRT, SHIRT, TROUSERS, DRESS, JACKET, SHOES, ACCESSORY] }
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: One page of items with stock per variant
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ItemPage' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+    post:
+      tags: [items]
+      operationId: createItem
+      summary: Create an item with its variants
+      x-roles: [admin]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ItemInput' }
+            example:
+              name: Basic T-shirt
+              category: TSHIRT
+              priceCents: 1999
+              variants:
+                - { variantId: TSHIRT-BLUE-M, size: M, colour: blue, stock: 12 }
+                - { variantId: TSHIRT-BLUE-L, size: L, colour: blue, stock: 8 }
+      responses:
+        '201':
+          description: Item created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Item' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: SKU_EXISTS (a variantId is already used)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /api/v1/items/{itemId}:
+    parameters:
+      - name: itemId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [items]
+      operationId: getItem
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: The item
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Item' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [items]
+      operationId: updateItem
+      summary: Update name, price or stock of existing variants (only the fields sent are changed)
+      x-roles: [admin]
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                name: { type: string, minLength: 2, maxLength: 120 }
+                priceCents: { type: integer, minimum: 0 }
+                stock:
+                  type: array
+                  items:
+                    type: object
+                    required: [variantId, stock]
+                    additionalProperties: false
+                    properties:
+                      variantId: { type: string }
+                      stock: { type: integer, minimum: 0, description: New available quantity (reserved units are not counted) }
+            example: { stock: [{ variantId: TSHIRT-BLUE-M, stock: 20 }] }
+      responses:
+        '200':
+          description: Updated item
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Item' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /internal/v1/stock/reservations:
+    post:
+      tags: [internal]
+      operationId: reserveStock
+      summary: Reserve stock for an order (all lines or nothing)
+      description: |
+        Caller: order-service only, on the backend network (path not routed by Traefik, so a call from outside gets 404).
+        Idempotent by orderId: a second call for the same orderId returns 200 with the existing reservation.
+        Atomic: if one line is short, nothing is reserved and 409 is returned.
+        The caller uses a 2 s timeout and does not retry (it returns 503 CATALOG_UNAVAILABLE to the customer).
+      servers:
+        - url: http://catalog-service:8080
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, lines]
+              additionalProperties: false
+              properties:
+                orderId: { type: string, format: uuid }
+                lines:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    type: object
+                    required: [variantId, quantity]
+                    additionalProperties: false
+                    properties:
+                      variantId: { type: string }
+                      quantity: { type: integer, minimum: 1, maximum: 10 }
+            example:
+              orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+              lines: [{ variantId: TSHIRT-BLUE-M, quantity: 2 }]
+      responses:
+        '201':
+          description: Reservation created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reservation' }
+        '200':
+          description: Reservation already existed for this orderId
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Reservation' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '409':
+          description: OUT_OF_STOCK (nothing reserved)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+  /health/live:
+    get:
+      tags: [internal]
+      operationId: live
+      security: []
+      responses:
+        '200': { description: Process is alive }
+  /health/ready:
+    get:
+      tags: [internal]
+      operationId: ready
+      security: []
+      responses:
+        '200': { description: Database and broker reachable }
+        '503': { description: Not ready }
+  /metrics:
+    get:
+      tags: [internal]
+      operationId: metrics
+      security: []
+      responses:
+        '200':
+          description: Prometheus text format
+          content:
+            text/plain: { schema: { type: string } }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      schema: { type: string, maxLength: 64 }
+    Page:
+      name: page
+      in: query
+      required: false
+      schema: { type: integer, minimum: 0, default: 0 }
+    Size:
+      name: size
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+  responses:
+    ValidationError:
+      description: VALIDATION_ERROR
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: UNAUTHORIZED
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: FORBIDDEN
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    NotFound:
+      description: NOT_FOUND
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Variant:
+      type: object
+      required: [variantId, size, colour, stock]
+      additionalProperties: false
+      properties:
+        variantId: { type: string, pattern: '^[A-Z0-9-]{3,40}$' }
+        size: { type: string, enum: [XS, S, M, L, XL, XXL, '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', ONE_SIZE] }
+        colour: { type: string, minLength: 2, maxLength: 30 }
+        stock: { type: integer, minimum: 0, description: Available quantity (not reserved) }
+    ItemInput:
+      type: object
+      required: [name, category, priceCents, variants]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 2, maxLength: 120 }
+        description: { type: string, maxLength: 1000 }
+        category: { type: string, enum: [TSHIRT, SHIRT, TROUSERS, DRESS, JACKET, SHOES, ACCESSORY] }
+        priceCents: { type: integer, minimum: 0 }
+        variants:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { $ref: '#/components/schemas/Variant' }
+    Item:
+      allOf:
+        - $ref: '#/components/schemas/ItemInput'
+        - type: object
+          required: [itemId, currency]
+          properties:
+            itemId: { type: string, format: uuid }
+            currency: { type: string, const: EUR }
+    ItemPage:
+      type: object
+      required: [items, page, size, totalItems]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Item' }
+        page: { type: integer }
+        size: { type: integer }
+        totalItems: { type: integer }
+    Reservation:
+      type: object
+      required: [reservationId, orderId, lines, totalCents, status]
+      properties:
+        reservationId: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        lines:
+          type: array
+          items:
+            type: object
+            required: [variantId, quantity, unitPriceCents]
+            properties:
+              variantId: { type: string }
+              quantity: { type: integer }
+              unitPriceCents: { type: integer }
+        totalCents: { type: integer, description: Order total computed from catalog prices }
+        status: { type: string, enum: [RESERVED, RELEASED] }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, correlationId]
+          properties:
+            code: { type: string, enum: [VALIDATION_ERROR, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, SKU_EXISTS, OUT_OF_STOCK] }
+            message: { type: string }
+            correlationId: { type: string }
+            fields:
+              type: array
+              items:
+                type: object
+                properties:
+                  field: { type: string }
+                  message: { type: string }

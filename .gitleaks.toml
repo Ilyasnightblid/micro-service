@@ -1,0 +1,11 @@
+# Secret scan (CI). Default gitleaks rules, except the demo-only credentials that are documented on purpose:
+# the test accounts of the Keycloak realm and the example configuration (no real secret is ever committed).
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Documented demo credentials"
+paths = [
+  '''keycloak/realm-export\.json''',
+  '''\.env\.example''',
+]

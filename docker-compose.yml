@@ -1,0 +1,427 @@
+name: shop
+
+# Full stack (docs/architecture-v2.md §2.3). Only Traefik publishes public ports (443, and 80 redirected to 443).
+# Admin UIs (Traefik dashboard, Prometheus, RabbitMQ) are published on 127.0.0.1 only: reach them with an SSH tunnel.
+# Images are built locally (docker compose up --build) or pulled from GHCR (docker compose pull); each service has
+# its own tag variable (<SERVICE>_TAG, default TAG) so that one service can be updated or rolled back alone.
+
+# Logs: JSON on stdout, json-file driver with rotation (10 MB x 3 files per container).
+x-logging: &logging
+  driver: json-file
+  options: { max-size: 10m, max-file: "3" }
+
+# Common settings of the Node.js services (shared Dockerfile).
+# Docker probes /health/ready (database and broker reachable); restart: unless-stopped restarts a process that exits,
+# and autoheal restarts a container that stays unhealthy (Docker alone does not). Traefik only routes to replicas
+# whose /health/ready answers 200.
+x-node-service: &node-service
+  restart: unless-stopped
+  logging: *logging
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/health/ready"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 30s
+
+# Token validation (ADR-06): keys fetched from Keycloak on the internal network, issuer = public hostname.
+x-auth-env: &auth-env
+  JWKS_URI: http://keycloak:8080/realms/shop/protocol/openid-connect/certs
+  JWT_ISSUER: https://auth.${SHOP_HOSTNAME:-shop.localhost}/realms/shop
+  JWT_AUDIENCE: shop-api
+
+x-amqp-env: &amqp-env
+  AMQP_URL: amqp://${RABBITMQ_USER:-shop}:${RABBITMQ_PASS:-shop_secret}@rabbitmq:5672
+
+# Label watched by the autoheal container: restart this container when its health check keeps failing.
+x-autoheal: &autoheal
+  autoheal: "true"
+
+services:
+  # ---------------------------------------------------------------- entry point and identity
+  traefik:
+    image: traefik:${TRAEFIK_VERSION:-v3.7.17}
+    restart: unless-stopped
+    logging: *logging
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false        # only containers with traefik.enable=true are routed
+      - --providers.docker.network=shop_backend
+      - --providers.file.directory=/etc/traefik/dynamic  # TLS certificate and TLS options
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http.tls=true
+      - --entrypoints.metrics.address=:8082
+      - --metrics.prometheus=true
+      - --metrics.prometheus.entrypoint=metrics
+      - --api.dashboard=true
+      - --api.insecure=true                              # dashboard on :8080, published on 127.0.0.1 only
+      - --ping=true
+      - --accesslog=true
+      - --accesslog.format=json
+      - --log.format=json
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./infra/traefik/dynamic:/etc/traefik/dynamic:ro
+      - ./infra/certs:/certs:ro
+    networks: [edge, backend, ops]
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0.7
+    restart: unless-stopped
+    logging: *logging
+    command: start --import-realm
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak_svc
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak_pass}
+      KC_DB_POOL_MAX_SIZE: "10"
+      # Fixed public URL: every token carries iss=https://auth.<SHOP_HOSTNAME>/realms/shop, however it was obtained.
+      KC_HOSTNAME: https://auth.${SHOP_HOSTNAME:-shop.localhost}
+      KC_HTTP_ENABLED: "true"            # TLS ends at Traefik
+      KC_PROXY_HEADERS: xforwarded
+      KC_HEALTH_ENABLED: "true"
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
+      # Read by the ${SHOP_HOSTNAME} placeholders of realm-export.json (redirect URIs of the SPA client).
+      SHOP_HOSTNAME: ${SHOP_HOSTNAME:-shop.localhost}
+    volumes:
+      - ./keycloak/realm-export.json:/opt/keycloak/data/import/realm-export.json:ro
+    networks: [edge, backend, data]
+    healthcheck:
+      # Health endpoints are on the management port 9000; the image has bash but no curl.
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q 'HTTP/1.1 200' <&3"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.keycloak.rule: Host(`auth.${SHOP_HOSTNAME:-shop.localhost}`)
+      traefik.http.routers.keycloak.entrypoints: websecure
+      traefik.http.services.keycloak.loadbalancer.server.port: "8080"
+
+  # ---------------------------------------------------------------- data and messaging
+  postgres:
+    image: postgres:16.6-alpine
+    restart: unless-stopped
+    logging: *logging
+    # Pools: 10 connections per service replica + Keycloak; room for a rolling update (4 order replicas).
+    command: ["postgres", "-c", "max_connections=150"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-shop_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-shop_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-shop}
+      ORDERS_DB_PASSWORD: ${ORDERS_DB_PASSWORD:-orders_pass}
+      CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD:-catalog_pass}
+      PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD:-payment_pass}
+      DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:-delivery_pass}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak_pass}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./infra/postgres:/docker-entrypoint-initdb.d:ro
+    networks: [data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Daily dump of every database (shop schemas, roles, Keycloak) to the pg_backups volume, 7 days kept (RPO 24 h).
+  pg-backup:
+    image: postgres:16.6-alpine
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER:-shop_admin}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-shop_secret}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          file=/backups/shop-$$(date +%Y-%m-%d).sql.gz
+          if pg_dumpall --clean --if-exists | gzip > "$$file.tmp"; then mv "$$file.tmp" "$$file"; echo "backup written: $$file"; else echo "backup failed" >&2; fi
+          find /backups -name 'shop-*.sql.gz' -mtime +7 -delete
+          sleep 86400
+        done
+    volumes:
+      - pg_backups:/backups
+    networks: [data]
+
+  rabbitmq:
+    image: rabbitmq:4.0.5-management-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-shop}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-shop_secret}
+    ports:
+      - "127.0.0.1:${RABBITMQ_UI_PORT:-15672}:15672"   # management UI (SSH tunnel): inspect and replay dead-lettered messages
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+      - ./infra/rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins:ro
+    networks: [backend, ops]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ---------------------------------------------------------------- business services
+  order-service:
+    <<: *node-service
+    image: ${REGISTRY:-ghcr.io/ilyasnightblid/micro-service}/order-service:${ORDER_SERVICE_TAG:-${TAG:-latest}}
+    build: { context: ., args: { SERVICE: order-service } }
+    deploy:
+      replicas: 2
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      <<: [*auth-env, *amqp-env]
+      DATABASE_URL: postgresql://orders_svc:${ORDERS_DB_PASSWORD:-orders_pass}@postgres:5432/${POSTGRES_DB:-shop}
+      CATALOG_SERVICE_URL: http://catalog-service:3000
+    networks: [backend, data]
+    labels:
+      <<: *autoheal
+      traefik.enable: "true"
+      # Order creation: rate limited (saturation handling), never retried by Traefik.
+      traefik.http.routers.orders-create.rule: Host(`${SHOP_HOSTNAME:-shop.localhost}`) && Path(`/api/v1/orders`) && Method(`POST`)
+      traefik.http.routers.orders-create.priority: "30"
+      traefik.http.routers.orders-create.entrypoints: websecure
+      traefik.http.routers.orders-create.middlewares: orders-ratelimit@file
+      # Status reads: retried once on another replica if one fails.
+      traefik.http.routers.orders-read.rule: Host(`${SHOP_HOSTNAME:-shop.localhost}`) && PathPrefix(`/api/v1/orders`) && Method(`GET`)
+      traefik.http.routers.orders-read.priority: "20"
+      traefik.http.routers.orders-read.entrypoints: websecure
+      traefik.http.routers.orders-read.middlewares: get-retry@file
+      # Transitions (accept, reject, ready, cancel).
+      traefik.http.routers.orders.rule: Host(`${SHOP_HOSTNAME:-shop.localhost}`) && PathPrefix(`/api/v1/orders`)
+      traefik.http.routers.orders.priority: "10"
+      traefik.http.routers.orders.entrypoints: websecure
+      traefik.http.services.order.loadbalancer.server.port: "3000"
+      traefik.http.services.order.loadbalancer.healthcheck.path: /health/ready
+      traefik.http.services.order.loadbalancer.healthcheck.interval: 5s
+      traefik.http.services.order.loadbalancer.healthcheck.timeout: 2s
+
+  catalog-service:
+    <<: *node-service
+    image: ${REGISTRY:-ghcr.io/ilyasnightblid/micro-service}/catalog-service:${CATALOG_SERVICE_TAG:-${TAG:-latest}}
+    build: { context: ., args: { SERVICE: catalog-service } }
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      <<: [*auth-env, *amqp-env]
+      DATABASE_URL: postgresql://catalog_svc:${CATALOG_DB_PASSWORD:-catalog_pass}@postgres:5432/${POSTGRES_DB:-shop}
+    networks: [backend, data]
+    labels:
+      <<: *autoheal
+      traefik.enable: "true"
+      traefik.http.routers.items.rule: Host(`${SHOP_HOSTNAME:-shop.localhost}`) && PathPrefix(`/api/v1/items`)
+      traefik.http.routers.items.entrypoints: websecure
+      traefik.http.services.catalog.loadbalancer.server.port: "3000"
+      traefik.http.services.catalog.loadbalancer.healthcheck.path: /health/ready
+      traefik.http.services.catalog.loadbalancer.healthcheck.interval: 5s
+      traefik.http.services.catalog.loadbalancer.healthcheck.timeout: 2s
+
+  payment-service:
+    <<: *node-service
+    image: ${REGISTRY:-ghcr.io/ilyasnightblid/micro-service}/payment-service:${PAYMENT_SERVICE_TAG:-${TAG:-latest}}
+    build: { context: ., args: { SERVICE: payment-service } }
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      payment-simulator:
+        condition: service_healthy
+    environment:
+      <<: [*auth-env, *amqp-env]
+      DATABASE_URL: postgresql://payment_svc:${PAYMENT_DB_PASSWORD:-payment_pass}@postgres:5432/${POSTGRES_DB:-shop}
+      PAYMENT_PROVIDER_URL: http://payment-simulator:3000
+    networks: [backend, data]
+    labels:
+      <<: *autoheal
+      traefik.enable: "true"
+      traefik.http.routers.payments.rule: Host(`${SHOP_HOSTNAME:-shop.localhost}`) && PathPrefix(`/api/v1/payments`)
+      traefik.http.routers.payments.entrypoints: websecure
+      traefik.http.services.payment.loadbalancer.server.port: "3000"
+      traefik.http.services.payment.loadbalancer.healthcheck.path: /health/ready
+      traefik.http.services.payment.loadbalancer.healthcheck.interval: 5s
+      traefik.http.services.payment.loadbalancer.healthcheck.timeout: 2s
+
+  delivery-service:
+    <<: *node-service
+    image: ${REGISTRY:-ghcr.io/ilyasnightblid/micro-service}/delivery-service:${DELIVERY_SERVICE_TAG:-${TAG:-latest}}
+    build: { context: ., args: { SERVICE: delivery-service } }
+    deploy:
+      replicas: 2
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      <<: [*auth-env, *amqp-env]
+      DATABASE_URL: postgresql://delivery_svc:${DELIVERY_DB_PASSWORD:-delivery_pass}@postgres:5432/${POSTGRES_DB:-shop}
+    networks: [backend, data]
+    labels:
+      <<: *autoheal
+      traefik.enable: "true"
+      traefik.http.routers.deliveries-read.rule: Host(`${SHOP_HOSTNAME:-shop.localhost}`) && (PathPrefix(`/api/v1/deliveries`) || PathPrefix(`/api/v1/couriers`)) && Method(`GET`)
+      traefik.http.routers.deliveries-read.priority: "20"
+      traefik.http.routers.deliveries-read.entrypoints: websecure
+      traefik.http.routers.deliveries-read.middlewares: get-retry@file
+      traefik.http.routers.deliveries.rule: Host(`${SHOP_HOSTNAME:-shop.localhost}`) && (PathPrefix(`/api/v1/deliveries`) || PathPrefix(`/api/v1/couriers`))
+      traefik.http.routers.deliveries.priority: "10"
+      traefik.http.routers.deliveries.entrypoints: websecure
+      traefik.http.services.delivery.loadbalancer.server.port: "3000"
+      traefik.http.services.delivery.loadbalancer.healthcheck.path: /health/ready
+      traefik.http.services.delivery.loadbalancer.healthcheck.interval: 5s
+      traefik.http.services.delivery.loadbalancer.healthcheck.timeout: 2s
+
+  # Not routed: it only consumes events.
+  notification-service:
+    <<: *node-service
+    image: ${REGISTRY:-ghcr.io/ilyasnightblid/micro-service}/notification-service:${NOTIFICATION_SERVICE_TAG:-${TAG:-latest}}
+    build: { context: ., args: { SERVICE: notification-service } }
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    environment:
+      <<: *amqp-env
+    networks: [backend]
+    labels:
+      <<: *autoheal
+
+  # Simulated external payment provider (not a business service). Failures injected with SIM_* variables.
+  payment-simulator:
+    <<: *node-service
+    image: ${REGISTRY:-ghcr.io/ilyasnightblid/micro-service}/payment-simulator:${PAYMENT_SIMULATOR_TAG:-${TAG:-latest}}
+    build: { context: ., args: { SERVICE: payment-simulator } }
+    environment:
+      FAILURE_RATE: ${SIM_FAILURE_RATE:-0}
+      DECLINE_RATE: ${SIM_DECLINE_RATE:-0}
+      LATENCY_MS: ${SIM_LATENCY_MS:-50}
+      OUTAGE: ${SIM_OUTAGE:-false}
+    networks: [backend]
+
+  # Demo SPA (static files), served at https://<SHOP_HOSTNAME>/ (lowest priority: /api/v1/* goes to the services).
+  web:
+    image: ${REGISTRY:-ghcr.io/ilyasnightblid/micro-service}/web:${WEB_TAG:-${TAG:-latest}}
+    build: { context: ., dockerfile: web/Dockerfile }
+    restart: unless-stopped
+    logging: *logging
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    labels:
+      <<: *autoheal
+      traefik.enable: "true"
+      traefik.http.routers.web.rule: Host(`${SHOP_HOSTNAME:-shop.localhost}`)
+      traefik.http.routers.web.priority: "1"
+      traefik.http.routers.web.entrypoints: websecure
+      traefik.http.services.web.loadbalancer.server.port: "8080"
+
+  # ---------------------------------------------------------------- observability and recovery
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    restart: unless-stopped
+    logging: *logging
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"   # Prometheus UI (SSH tunnel)
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - prometheus_data:/prometheus
+    networks: [backend, ops]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    restart: unless-stopped
+    logging: *logging
+    depends_on: [prometheus]
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SERVER_ROOT_URL: https://grafana.${SHOP_HOSTNAME:-shop.localhost}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/shop-overview.json
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    networks: [ops]
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: shop_ops
+      traefik.http.routers.grafana.rule: Host(`grafana.${SHOP_HOSTNAME:-shop.localhost}`)
+      traefik.http.routers.grafana.entrypoints: websecure
+      traefik.http.services.grafana.loadbalancer.server.port: "3000"
+
+  # Restarts containers labelled autoheal=true when their health check fails (frozen process, lost dependency).
+  autoheal:
+    image: willfarrell/autoheal:1.2.0
+    restart: unless-stopped
+    logging: *logging
+    network_mode: none
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: autoheal
+      AUTOHEAL_INTERVAL: "5"
+      AUTOHEAL_START_PERIOD: "60"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
+networks:
+  edge: {}                   # published ports (Traefik), Keycloak
+  backend: { internal: true } # Traefik, services, RabbitMQ, simulator, SPA, Prometheus; no access to the outside
+  data: { internal: true }   # PostgreSQL, the four stateful services, Keycloak, backups
+  ops: {}                    # Prometheus, Grafana, RabbitMQ UI; not internal so that 127.0.0.1 ports can be published
+
+volumes:
+  pg_data:
+  pg_backups:
+  rabbitmq_data:
+  prometheus_data:
+  grafana_data:

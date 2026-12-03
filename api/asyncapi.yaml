@@ -1,0 +1,1159 @@
+asyncapi: 3.0.0
+info:
+  title: Shop events (RabbitMQ)
+  version: 1.0.0
+  description: |
+    Events exchanged between the five services of the order and delivery platform.
+
+    Transport: one durable topic exchange `shop.events`; the routing key is the channel address (for example `order.created`).
+    Each consuming service has one durable queue bound to the routing keys it needs: `catalog.events`, `order.events`,
+    `payment.events`, `delivery.events`, `notification.events`. A slow consumer never blocks the others.
+
+    Rules for every event:
+    - Publishing: the producer writes the event to its outbox table in the same transaction as the state change; a relay
+      publishes it as a persistent message with publisher confirms, then marks it as sent. A crash delays an event but never loses it.
+      Relays of several replicas pick outbox rows with `FOR UPDATE SKIP LOCKED`, so a row is normally published once.
+    - Delivery guarantee: at least once. Consumers acknowledge manually, after their own transaction commits (prefetch 10).
+    - Duplicates: each stateful consumer stores processed `eventId`s in `processed_events` in the same transaction as its
+      effect; a duplicate is acknowledged and ignored. The Notification Service is stateless and may send a duplicate alert (accepted).
+    - Ordering: no global ordering is assumed. The Order Service applies an event only if it is a valid transition from the
+      current state; a late or stale event is acknowledged, logged and counted without changing the state.
+    - Retries: on a processing error the consumer rejects the message (requeue=false). The queue's dead-letter exchange
+      `shop.retry` routes it to `<queue>.retry` (TTL 5 s), which dead-letters it back to `<queue>`. When the `x-death`
+      count reaches 3, the consumer publishes the message to `<queue>.dlq` and acknowledges it.
+    - Failed messages: a non-empty `.dlq` raises a Grafana alert; the admin inspects and replays messages from the RabbitMQ
+      management UI (internal only).
+    - Versioning: `version` is the schema version of the event. Only additive changes within a version; consumers ignore unknown fields.
+defaultContentType: application/json
+servers:
+  rabbitmq:
+    host: rabbitmq:5672
+    protocol: amqp
+    protocolVersion: 0-9-1
+    description: RabbitMQ 4 on the backend network (not published). One user per service, with write access to shop.events
+      and read access to its own queue.
+channels:
+  orderCreated:
+    address: order.created
+    description: 'Routing key order.created on exchange shop.events. Producer: order-service. Consumers: payment-service,
+      notification-service.'
+    messages:
+      OrderCreated:
+        $ref: '#/components/messages/OrderCreated'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  paymentSucceeded:
+    address: payment.succeeded
+    description: 'Routing key payment.succeeded on exchange shop.events. Producer: payment-service. Consumers: order-service,
+      notification-service.'
+    messages:
+      PaymentSucceeded:
+        $ref: '#/components/messages/PaymentSucceeded'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  paymentFailed:
+    address: payment.failed
+    description: 'Routing key payment.failed on exchange shop.events. Producer: payment-service. Consumers: order-service,
+      notification-service.'
+    messages:
+      PaymentFailed:
+        $ref: '#/components/messages/PaymentFailed'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  orderAccepted:
+    address: order.accepted
+    description: 'Routing key order.accepted on exchange shop.events. Producer: order-service. Consumers: notification-service.'
+    messages:
+      OrderAccepted:
+        $ref: '#/components/messages/OrderAccepted'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  orderReady:
+    address: order.ready
+    description: 'Routing key order.ready on exchange shop.events. Producer: order-service. Consumers: delivery-service, notification-service.'
+    messages:
+      OrderReady:
+        $ref: '#/components/messages/OrderReady'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  courierAssigned:
+    address: courier.assigned
+    description: 'Routing key courier.assigned on exchange shop.events. Producer: delivery-service. Consumers: order-service,
+      notification-service.'
+    messages:
+      CourierAssigned:
+        $ref: '#/components/messages/CourierAssigned'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  deliveryStarted:
+    address: delivery.started
+    description: 'Routing key delivery.started on exchange shop.events. Producer: delivery-service. Consumers: order-service,
+      notification-service.'
+    messages:
+      DeliveryStarted:
+        $ref: '#/components/messages/DeliveryStarted'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  deliveryCompleted:
+    address: delivery.completed
+    description: 'Routing key delivery.completed on exchange shop.events. Producer: delivery-service. Consumers: order-service,
+      notification-service.'
+    messages:
+      DeliveryCompleted:
+        $ref: '#/components/messages/DeliveryCompleted'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  deliveryFailed:
+    address: delivery.failed
+    description: 'Routing key delivery.failed on exchange shop.events. Producer: delivery-service. Consumers: order-service,
+      notification-service.'
+    messages:
+      DeliveryFailed:
+        $ref: '#/components/messages/DeliveryFailed'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  orderCancelled:
+    address: order.cancelled
+    description: 'Routing key order.cancelled on exchange shop.events. Producer: order-service. Consumers: payment-service,
+      catalog-service, delivery-service, notification-service.'
+    messages:
+      OrderCancelled:
+        $ref: '#/components/messages/OrderCancelled'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+  paymentRefunded:
+    address: payment.refunded
+    description: 'Routing key payment.refunded on exchange shop.events. Producer: payment-service. Consumers: order-service,
+      notification-service.'
+    messages:
+      PaymentRefunded:
+        $ref: '#/components/messages/PaymentRefunded'
+    bindings:
+      amqp:
+        is: routingKey
+        exchange:
+          name: shop.events
+          type: topic
+          durable: true
+          autoDelete: false
+          vhost: /
+        bindingVersion: 0.3.0
+operations:
+  publishOrderCreated:
+    action: send
+    channel:
+      $ref: '#/channels/orderCreated'
+    messages:
+    - $ref: '#/channels/orderCreated/messages/OrderCreated'
+    summary: order-service publishes OrderCreated (outbox relay, persistent, publisher confirms)
+    tags:
+    - name: order-service
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  paymentConsumesOrderCreated:
+    action: receive
+    channel:
+      $ref: '#/channels/orderCreated'
+    messages:
+    - $ref: '#/channels/orderCreated/messages/OrderCreated'
+    summary: payment-service consumes OrderCreated from queue payment.events
+    description: Charge the provider (timeout 5 s, 3 attempts, Idempotency-Key = orderId). Publishes PaymentSucceeded or PaymentFailed.
+      Manual ack after commit; duplicates ignored by eventId.
+    tags:
+    - name: payment-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  notificationConsumesOrderCreated:
+    action: receive
+    channel:
+      $ref: '#/channels/orderCreated'
+    messages:
+    - $ref: '#/channels/orderCreated/messages/OrderCreated'
+    summary: notification-service consumes OrderCreated from queue notification.events
+    description: 'Alert the customer: order received. Manual ack after commit; duplicates ignored by eventId.'
+    tags:
+    - name: notification-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  publishPaymentSucceeded:
+    action: send
+    channel:
+      $ref: '#/channels/paymentSucceeded'
+    messages:
+    - $ref: '#/channels/paymentSucceeded/messages/PaymentSucceeded'
+    summary: payment-service publishes PaymentSucceeded (outbox relay, persistent, publisher confirms)
+    tags:
+    - name: payment-service
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  orderConsumesPaymentSucceeded:
+    action: receive
+    channel:
+      $ref: '#/channels/paymentSucceeded'
+    messages:
+    - $ref: '#/channels/paymentSucceeded/messages/PaymentSucceeded'
+    summary: order-service consumes PaymentSucceeded from queue order.events
+    description: PENDING_PAYMENT -> PAID. Ignored if the order is already CANCELLED (the Payment Service refunds on OrderCancelled).
+      Manual ack after commit; duplicates ignored by eventId.
+    tags:
+    - name: order-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  notificationConsumesPaymentSucceeded:
+    action: receive
+    channel:
+      $ref: '#/channels/paymentSucceeded'
+    messages:
+    - $ref: '#/channels/paymentSucceeded/messages/PaymentSucceeded'
+    summary: notification-service consumes PaymentSucceeded from queue notification.events
+    description: 'Alert the customer: payment accepted. Manual ack after commit; duplicates ignored by eventId.'
+    tags:
+    - name: notification-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  publishPaymentFailed:
+    action: send
+    channel:
+      $ref: '#/channels/paymentFailed'
+    messages:
+    - $ref: '#/channels/paymentFailed/messages/PaymentFailed'
+    summary: payment-service publishes PaymentFailed (outbox relay, persistent, publisher confirms)
+    tags:
+    - name: payment-service
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  orderConsumesPaymentFailed:
+    action: receive
+    channel:
+      $ref: '#/channels/paymentFailed'
+    messages:
+    - $ref: '#/channels/paymentFailed/messages/PaymentFailed'
+    summary: order-service consumes PaymentFailed from queue order.events
+    description: PENDING_PAYMENT -> CANCELLED (reason PAYMENT_FAILED), publishes OrderCancelled. Manual ack after commit;
+      duplicates ignored by eventId.
+    tags:
+    - name: order-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  notificationConsumesPaymentFailed:
+    action: receive
+    channel:
+      $ref: '#/channels/paymentFailed'
+    messages:
+    - $ref: '#/channels/paymentFailed/messages/PaymentFailed'
+    summary: notification-service consumes PaymentFailed from queue notification.events
+    description: 'Alert the customer: payment failed. Manual ack after commit; duplicates ignored by eventId.'
+    tags:
+    - name: notification-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  publishOrderAccepted:
+    action: send
+    channel:
+      $ref: '#/channels/orderAccepted'
+    messages:
+    - $ref: '#/channels/orderAccepted/messages/OrderAccepted'
+    summary: order-service publishes OrderAccepted (outbox relay, persistent, publisher confirms)
+    tags:
+    - name: order-service
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  notificationConsumesOrderAccepted:
+    action: receive
+    channel:
+      $ref: '#/channels/orderAccepted'
+    messages:
+    - $ref: '#/channels/orderAccepted/messages/OrderAccepted'
+    summary: notification-service consumes OrderAccepted from queue notification.events
+    description: 'Alert the customer: order being prepared. Manual ack after commit; duplicates ignored by eventId.'
+    tags:
+    - name: notification-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  publishOrderReady:
+    action: send
+    channel:
+      $ref: '#/channels/orderReady'
+    messages:
+    - $ref: '#/channels/orderReady/messages/OrderReady'
+    summary: order-service publishes OrderReady (outbox relay, persistent, publisher confirms)
+    tags:
+    - name: order-service
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  deliveryConsumesOrderReady:
+    action: receive
+    channel:
+      $ref: '#/channels/orderReady'
+    messages:
+    - $ref: '#/channels/orderReady/messages/OrderReady'
+    summary: delivery-service consumes OrderReady from queue delivery.events
+    description: Assign a FREE courier atomically (UNIQUE(order_id)); publishes CourierAssigned. A duplicate is ignored by
+      eventId and by the unique constraint. Manual ack after commit; duplicates ignored by eventId.
+    tags:
+    - name: delivery-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  notificationConsumesOrderReady:
+    action: receive
+    channel:
+      $ref: '#/channels/orderReady'
+    messages:
+    - $ref: '#/channels/orderReady/messages/OrderReady'
+    summary: notification-service consumes OrderReady from queue notification.events
+    description: 'Alert the customer: order ready, courier being assigned. Manual ack after commit; duplicates ignored by
+      eventId.'
+    tags:
+    - name: notification-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  publishCourierAssigned:
+    action: send
+    channel:
+      $ref: '#/channels/courierAssigned'
+    messages:
+    - $ref: '#/channels/courierAssigned/messages/CourierAssigned'
+    summary: delivery-service publishes CourierAssigned (outbox relay, persistent, publisher confirms)
+    tags:
+    - name: delivery-service
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  orderConsumesCourierAssigned:
+    action: receive
+    channel:
+      $ref: '#/channels/courierAssigned'
+    messages:
+    - $ref: '#/channels/courierAssigned/messages/CourierAssigned'
+    summary: order-service consumes CourierAssigned from queue order.events
+    description: READY_FOR_PICKUP -> ASSIGNED. If the order is CANCELLED (late event), the event is acknowledged, logged and
+      counted without changing the state. Manual ack after commit; duplicates ignored by eventId.
+    tags:
+    - name: order-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  notificationConsumesCourierAssigned:
+    action: receive
+    channel:
+      $ref: '#/channels/courierAssigned'
+    messages:
+    - $ref: '#/channels/courierAssigned/messages/CourierAssigned'
+    summary: notification-service consumes CourierAssigned from queue notification.events
+    description: 'Alert the customer: courier assigned. Manual ack after commit; duplicates ignored by eventId.'
+    tags:
+    - name: notification-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  publishDeliveryStarted:
+    action: send
+    channel:
+      $ref: '#/channels/deliveryStarted'
+    messages:
+    - $ref: '#/channels/deliveryStarted/messages/DeliveryStarted'
+    summary: delivery-service publishes DeliveryStarted (outbox relay, persistent, publisher confirms)
+    tags:
+    - name: delivery-service
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  orderConsumesDeliveryStarted:
+    action: receive
+    channel:
+      $ref: '#/channels/deliveryStarted'
+    messages:
+    - $ref: '#/channels/deliveryStarted/messages/DeliveryStarted'
+    summary: order-service consumes DeliveryStarted from queue order.events
+    description: ASSIGNED -> IN_DELIVERY. Manual ack after commit; duplicates ignored by eventId.
+    tags:
+    - name: order-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  notificationConsumesDeliveryStarted:
+    action: receive
+    channel:
+      $ref: '#/channels/deliveryStarted'
+    messages:
+    - $ref: '#/channels/deliveryStarted/messages/DeliveryStarted'
+    summary: notification-service consumes DeliveryStarted from queue notification.events
+    description: 'Alert the customer: parcel on its way. Manual ack after commit; duplicates ignored by eventId.'
+    tags:
+    - name: notification-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  publishDeliveryCompleted:
+    action: send
+    channel:
+      $ref: '#/channels/deliveryCompleted'
+    messages:
+    - $ref: '#/channels/deliveryCompleted/messages/DeliveryCompleted'
+    summary: delivery-service publishes DeliveryCompleted (outbox relay, persistent, publisher confirms)
+    tags:
+    - name: delivery-service
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  orderConsumesDeliveryCompleted:
+    action: receive
+    channel:
+      $ref: '#/channels/deliveryCompleted'
+    messages:
+    - $ref: '#/channels/deliveryCompleted/messages/DeliveryCompleted'
+    summary: order-service consumes DeliveryCompleted from queue order.events
+    description: IN_DELIVERY -> DELIVERED (final). Manual ack after commit; duplicates ignored by eventId.
+    tags:
+    - name: order-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  notificationConsumesDeliveryCompleted:
+    action: receive
+    channel:
+      $ref: '#/channels/deliveryCompleted'
+    messages:
+    - $ref: '#/channels/deliveryCompleted/messages/DeliveryCompleted'
+    summary: notification-service consumes DeliveryCompleted from queue notification.events
+    description: 'Alert the customer: delivered. Manual ack after commit; duplicates ignored by eventId.'
+    tags:
+    - name: notification-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  publishDeliveryFailed:
+    action: send
+    channel:
+      $ref: '#/channels/deliveryFailed'
+    messages:
+    - $ref: '#/channels/deliveryFailed/messages/DeliveryFailed'
+    summary: delivery-service publishes DeliveryFailed (outbox relay, persistent, publisher confirms)
+    tags:
+    - name: delivery-service
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  orderConsumesDeliveryFailed:
+    action: receive
+    channel:
+      $ref: '#/channels/deliveryFailed'
+    messages:
+    - $ref: '#/channels/deliveryFailed/messages/DeliveryFailed'
+    summary: order-service consumes DeliveryFailed from queue order.events
+    description: IN_DELIVERY -> DELIVERY_FAILED (final); the admin handles the return. Manual ack after commit; duplicates
+      ignored by eventId.
+    tags:
+    - name: order-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  notificationConsumesDeliveryFailed:
+    action: receive
+    channel:
+      $ref: '#/channels/deliveryFailed'
+    messages:
+    - $ref: '#/channels/deliveryFailed/messages/DeliveryFailed'
+    summary: notification-service consumes DeliveryFailed from queue notification.events
+    description: 'Alert the customer and the staff: delivery failed. Manual ack after commit; duplicates ignored by eventId.'
+    tags:
+    - name: notification-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  publishOrderCancelled:
+    action: send
+    channel:
+      $ref: '#/channels/orderCancelled'
+    messages:
+    - $ref: '#/channels/orderCancelled/messages/OrderCancelled'
+    summary: order-service publishes OrderCancelled (outbox relay, persistent, publisher confirms)
+    tags:
+    - name: order-service
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  paymentConsumesOrderCancelled:
+    action: receive
+    channel:
+      $ref: '#/channels/orderCancelled'
+    messages:
+    - $ref: '#/channels/orderCancelled/messages/OrderCancelled'
+    summary: payment-service consumes OrderCancelled from queue payment.events
+    description: Refund if a charge succeeded (Idempotency-Key = orderId), then publish PaymentRefunded. A charge still in
+      progress is refunded as soon as it succeeds. Manual ack after commit; duplicates ignored by eventId.
+    tags:
+    - name: payment-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  catalogConsumesOrderCancelled:
+    action: receive
+    channel:
+      $ref: '#/channels/orderCancelled'
+    messages:
+    - $ref: '#/channels/orderCancelled/messages/OrderCancelled'
+    summary: catalog-service consumes OrderCancelled from queue catalog.events
+    description: Release the stock reserved by the order (exactly once). Manual ack after commit; duplicates ignored by eventId.
+    tags:
+    - name: catalog-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  deliveryConsumesOrderCancelled:
+    action: receive
+    channel:
+      $ref: '#/channels/orderCancelled'
+    messages:
+    - $ref: '#/channels/orderCancelled/messages/OrderCancelled'
+    summary: delivery-service consumes OrderCancelled from queue delivery.events
+    description: 'If an assignment exists and the delivery has not started: delivery CANCELLED, courier FREE. Otherwise nothing.
+      Manual ack after commit; duplicates ignored by eventId.'
+    tags:
+    - name: delivery-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  notificationConsumesOrderCancelled:
+    action: receive
+    channel:
+      $ref: '#/channels/orderCancelled'
+    messages:
+    - $ref: '#/channels/orderCancelled/messages/OrderCancelled'
+    summary: notification-service consumes OrderCancelled from queue notification.events
+    description: 'Alert the customer: order cancelled. Manual ack after commit; duplicates ignored by eventId.'
+    tags:
+    - name: notification-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  publishPaymentRefunded:
+    action: send
+    channel:
+      $ref: '#/channels/paymentRefunded'
+    messages:
+    - $ref: '#/channels/paymentRefunded/messages/PaymentRefunded'
+    summary: payment-service publishes PaymentRefunded (outbox relay, persistent, publisher confirms)
+    tags:
+    - name: payment-service
+    bindings:
+      amqp:
+        deliveryMode: 2
+        mandatory: true
+        bindingVersion: 0.3.0
+  orderConsumesPaymentRefunded:
+    action: receive
+    channel:
+      $ref: '#/channels/paymentRefunded'
+    messages:
+    - $ref: '#/channels/paymentRefunded/messages/PaymentRefunded'
+    summary: order-service consumes PaymentRefunded from queue order.events
+    description: No state change (the order is already CANCELLED); the refund is added to the order history. Manual ack after
+      commit; duplicates ignored by eventId.
+    tags:
+    - name: order-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+  notificationConsumesPaymentRefunded:
+    action: receive
+    channel:
+      $ref: '#/channels/paymentRefunded'
+    messages:
+    - $ref: '#/channels/paymentRefunded/messages/PaymentRefunded'
+    summary: notification-service consumes PaymentRefunded from queue notification.events
+    description: 'Alert the customer: refund issued. Manual ack after commit; duplicates ignored by eventId.'
+    tags:
+    - name: notification-service
+    bindings:
+      amqp:
+        ack: true
+        bindingVersion: 0.3.0
+components:
+  schemas:
+    Envelope:
+      type: object
+      required:
+      - eventId
+      - type
+      - version
+      - occurredAt
+      - correlationId
+      - orderId
+      - payload
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          description: Unique id; used for deduplication
+        type:
+          type: string
+        version:
+          type: integer
+          const: 1
+        occurredAt:
+          type: string
+          format: date-time
+        correlationId:
+          type: string
+          description: Copied from the X-Correlation-Id of the request that started the workflow
+        orderId:
+          type: string
+          format: uuid
+        payload:
+          type: object
+  messages:
+    OrderCreated:
+      name: OrderCreated
+      title: OrderCreated
+      contentType: application/json
+      correlationId:
+        $ref: '#/components/correlationIds/default'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: OrderCreated
+            payload:
+              type: object
+              required:
+              - customerId
+              - totalCents
+              - currency
+              properties:
+                customerId:
+                  type: string
+                totalCents:
+                  type: integer
+                  minimum: 1
+                currency:
+                  type: string
+                  const: EUR
+      examples:
+      - name: OrderCreated
+        payload:
+          eventId: 3e9a7c10-1f2b-4d5e-8a6b-7c8d9e0f1a2b
+          type: OrderCreated
+          version: 1
+          occurredAt: '2026-12-01T10:20:31Z'
+          correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+          orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+          payload:
+            customerId: a3c9e1f0-2b4d-4e6f-8a1b-3c5d7e9f0a2b
+            totalCents: 3998
+            currency: EUR
+    PaymentSucceeded:
+      name: PaymentSucceeded
+      title: PaymentSucceeded
+      contentType: application/json
+      correlationId:
+        $ref: '#/components/correlationIds/default'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: PaymentSucceeded
+            payload:
+              type: object
+              required:
+              - transactionId
+              - amountCents
+              properties:
+                transactionId:
+                  type: string
+                  format: uuid
+                amountCents:
+                  type: integer
+      examples:
+      - name: PaymentSucceeded
+        payload:
+          eventId: 3e9a7c10-1f2b-4d5e-8a6b-7c8d9e0f1a2b
+          type: PaymentSucceeded
+          version: 1
+          occurredAt: '2026-12-01T10:20:31Z'
+          correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+          orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+          payload:
+            transactionId: 0d4c9a1e-6b2f-4f3a-9e7d-1c2b3a4d5e6f
+            amountCents: 3998
+    PaymentFailed:
+      name: PaymentFailed
+      title: PaymentFailed
+      contentType: application/json
+      correlationId:
+        $ref: '#/components/correlationIds/default'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: PaymentFailed
+            payload:
+              type: object
+              required:
+              - reason
+              properties:
+                reason:
+                  type: string
+                  enum:
+                  - DECLINED
+                  - PROVIDER_UNAVAILABLE
+      examples:
+      - name: PaymentFailed
+        payload:
+          eventId: 3e9a7c10-1f2b-4d5e-8a6b-7c8d9e0f1a2b
+          type: PaymentFailed
+          version: 1
+          occurredAt: '2026-12-01T10:20:31Z'
+          correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+          orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+          payload:
+            reason: PROVIDER_UNAVAILABLE
+    OrderAccepted:
+      name: OrderAccepted
+      title: OrderAccepted
+      contentType: application/json
+      correlationId:
+        $ref: '#/components/correlationIds/default'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: OrderAccepted
+            payload:
+              type: object
+              required:
+              - staffId
+              properties:
+                staffId:
+                  type: string
+      examples:
+      - name: OrderAccepted
+        payload:
+          eventId: 3e9a7c10-1f2b-4d5e-8a6b-7c8d9e0f1a2b
+          type: OrderAccepted
+          version: 1
+          occurredAt: '2026-12-01T10:20:31Z'
+          correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+          orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+          payload:
+            staffId: 7e2d4c6b-1a3f-4b5d-9c8e-0f1a2b3c4d5e
+    OrderReady:
+      name: OrderReady
+      title: OrderReady
+      contentType: application/json
+      correlationId:
+        $ref: '#/components/correlationIds/default'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: OrderReady
+            payload:
+              type: object
+              required:
+              - pickupZone
+              - deliveryAddress
+              properties:
+                pickupZone:
+                  type: string
+                deliveryAddress:
+                  type: object
+                  required:
+                  - street
+                  - postalCode
+                  - city
+                  properties:
+                    street:
+                      type: string
+                    postalCode:
+                      type: string
+                    city:
+                      type: string
+      examples:
+      - name: OrderReady
+        payload:
+          eventId: 3e9a7c10-1f2b-4d5e-8a6b-7c8d9e0f1a2b
+          type: OrderReady
+          version: 1
+          occurredAt: '2026-12-01T10:20:31Z'
+          correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+          orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+          payload:
+            pickupZone: Shop back door
+            deliveryAddress:
+              street: 12 rue des Lilas
+              postalCode: '69003'
+              city: Lyon
+    CourierAssigned:
+      name: CourierAssigned
+      title: CourierAssigned
+      contentType: application/json
+      correlationId:
+        $ref: '#/components/correlationIds/default'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: CourierAssigned
+            payload:
+              type: object
+              required:
+              - deliveryId
+              - courierId
+              properties:
+                deliveryId:
+                  type: string
+                  format: uuid
+                courierId:
+                  type: string
+      examples:
+      - name: CourierAssigned
+        payload:
+          eventId: 3e9a7c10-1f2b-4d5e-8a6b-7c8d9e0f1a2b
+          type: CourierAssigned
+          version: 1
+          occurredAt: '2026-12-01T10:20:31Z'
+          correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+          orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+          payload:
+            deliveryId: 2f6e8d1c-3a4b-4c5d-8e9f-0a1b2c3d4e5f
+            courierId: 5a1f0c2d-8e3b-4d6a-9f70-1b2c3d4e5f60
+    DeliveryStarted:
+      name: DeliveryStarted
+      title: DeliveryStarted
+      contentType: application/json
+      correlationId:
+        $ref: '#/components/correlationIds/default'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: DeliveryStarted
+            payload:
+              type: object
+              required:
+              - deliveryId
+              properties:
+                deliveryId:
+                  type: string
+                  format: uuid
+      examples:
+      - name: DeliveryStarted
+        payload:
+          eventId: 3e9a7c10-1f2b-4d5e-8a6b-7c8d9e0f1a2b
+          type: DeliveryStarted
+          version: 1
+          occurredAt: '2026-12-01T10:20:31Z'
+          correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+          orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+          payload:
+            deliveryId: 2f6e8d1c-3a4b-4c5d-8e9f-0a1b2c3d4e5f
+    DeliveryCompleted:
+      name: DeliveryCompleted
+      title: DeliveryCompleted
+      contentType: application/json
+      correlationId:
+        $ref: '#/components/correlationIds/default'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: DeliveryCompleted
+            payload:
+              type: object
+              required:
+              - deliveryId
+              - completedAt
+              properties:
+                deliveryId:
+                  type: string
+                  format: uuid
+                completedAt:
+                  type: string
+                  format: date-time
+      examples:
+      - name: DeliveryCompleted
+        payload:
+          eventId: 3e9a7c10-1f2b-4d5e-8a6b-7c8d9e0f1a2b
+          type: DeliveryCompleted
+          version: 1
+          occurredAt: '2026-12-01T10:20:31Z'
+          correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+          orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+          payload:
+            deliveryId: 2f6e8d1c-3a4b-4c5d-8e9f-0a1b2c3d4e5f
+            completedAt: '2026-12-01T11:40:00Z'
+    DeliveryFailed:
+      name: DeliveryFailed
+      title: DeliveryFailed
+      contentType: application/json
+      correlationId:
+        $ref: '#/components/correlationIds/default'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: DeliveryFailed
+            payload:
+              type: object
+              required:
+              - deliveryId
+              - reason
+              properties:
+                deliveryId:
+                  type: string
+                  format: uuid
+                reason:
+                  type: string
+      examples:
+      - name: DeliveryFailed
+        payload:
+          eventId: 3e9a7c10-1f2b-4d5e-8a6b-7c8d9e0f1a2b
+          type: DeliveryFailed
+          version: 1
+          occurredAt: '2026-12-01T10:20:31Z'
+          correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+          orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+          payload:
+            deliveryId: 2f6e8d1c-3a4b-4c5d-8e9f-0a1b2c3d4e5f
+            reason: Customer absent
+    OrderCancelled:
+      name: OrderCancelled
+      title: OrderCancelled
+      contentType: application/json
+      correlationId:
+        $ref: '#/components/correlationIds/default'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: OrderCancelled
+            payload:
+              type: object
+              required:
+              - reason
+              - previousState
+              properties:
+                reason:
+                  type: string
+                  enum:
+                  - CUSTOMER_REQUEST
+                  - STAFF_REJECTED
+                  - ADMIN_REQUEST
+                  - PAYMENT_FAILED
+                previousState:
+                  type: string
+                  enum:
+                  - PENDING_PAYMENT
+                  - PAID
+                  - ACCEPTED
+                  - READY_FOR_PICKUP
+                  - ASSIGNED
+      examples:
+      - name: OrderCancelled
+        payload:
+          eventId: 3e9a7c10-1f2b-4d5e-8a6b-7c8d9e0f1a2b
+          type: OrderCancelled
+          version: 1
+          occurredAt: '2026-12-01T10:20:31Z'
+          correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+          orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+          payload:
+            reason: CUSTOMER_REQUEST
+            previousState: READY_FOR_PICKUP
+    PaymentRefunded:
+      name: PaymentRefunded
+      title: PaymentRefunded
+      contentType: application/json
+      correlationId:
+        $ref: '#/components/correlationIds/default'
+      payload:
+        allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            type:
+              const: PaymentRefunded
+            payload:
+              type: object
+              required:
+              - transactionId
+              - amountCents
+              properties:
+                transactionId:
+                  type: string
+                  format: uuid
+                amountCents:
+                  type: integer
+      examples:
+      - name: PaymentRefunded
+        payload:
+          eventId: 3e9a7c10-1f2b-4d5e-8a6b-7c8d9e0f1a2b
+          type: PaymentRefunded
+          version: 1
+          occurredAt: '2026-12-01T10:20:31Z'
+          correlationId: c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f
+          orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+          payload:
+            transactionId: 9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d
+            amountCents: 3998
+  correlationIds:
+    default:
+      description: Workflow correlation id
+      location: $message.payload#/correlationId

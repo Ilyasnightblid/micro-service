@@ -1,0 +1,4 @@
+# Files are run or mounted in Linux containers: keep LF line endings in every checkout (Windows included).
+* text=auto eol=lf
+*.pdf binary
+*.png binary

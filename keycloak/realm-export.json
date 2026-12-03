@@ -1,0 +1,491 @@
+{
+  "realm": "shop",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": true,
+  "registrationEmailAsUsername": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      {
+        "name": "customer",
+        "description": "Customer: creates, tracks and cancels their own orders"
+      },
+      {
+        "name": "staff",
+        "description": "Shop staff: accepts, rejects and prepares orders"
+      },
+      {
+        "name": "courier",
+        "description": "Courier: sees and updates the deliveries assigned to them"
+      },
+      {
+        "name": "admin",
+        "description": "Store manager: catalog, couriers, any order before delivery starts"
+      },
+      {
+        "name": "offline_access",
+        "description": "Offline access (Keycloak default)"
+      },
+      {
+        "name": "uma_authorization",
+        "description": "UMA authorization (Keycloak default)"
+      },
+      {
+        "name": "default-roles-shop",
+        "description": "Granted to every account (self-registered users are customers)",
+        "composite": true,
+        "composites": {
+          "realm": [
+            "customer",
+            "offline_access",
+            "uma_authorization"
+          ]
+        }
+      }
+    ]
+  },
+  "defaultRole": {
+    "name": "default-roles-shop"
+  },
+  "clients": [
+    {
+      "clientId": "shop-web",
+      "name": "Shop demo SPA",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "redirectUris": [
+        "https://${SHOP_HOSTNAME:shop.localhost}/*"
+      ],
+      "webOrigins": [
+        "https://${SHOP_HOSTNAME:shop.localhost}"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "https://${SHOP_HOSTNAME:shop.localhost}/*"
+      },
+      "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "name": "audience-shop-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "shop-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "shop-cli",
+      "name": "Test scripts (password grant, demo only)",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "implicitFlowEnabled": false,
+      "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "name": "audience-shop-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "shop-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "shop-api",
+      "name": "Shop API (token audience)",
+      "enabled": true,
+      "publicClient": false,
+      "bearerOnly": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "protocol": "openid-connect"
+    }
+  ],
+  "users": [
+    {
+      "username": "customer1",
+      "email": "customer1@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "1",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer1",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "customer2",
+      "email": "customer2@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "2",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer2",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "customer3",
+      "email": "customer3@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "3",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer3",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "customer4",
+      "email": "customer4@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "4",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer4",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "customer5",
+      "email": "customer5@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "5",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer5",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "customer6",
+      "email": "customer6@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "6",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer6",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "customer7",
+      "email": "customer7@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "7",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer7",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "customer8",
+      "email": "customer8@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "8",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer8",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "customer9",
+      "email": "customer9@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "9",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer9",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "customer10",
+      "email": "customer10@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "10",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer10",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "customer11",
+      "email": "customer11@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "11",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer11",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "customer12",
+      "email": "customer12@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Customer",
+      "lastName": "12",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "customer12",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "customer"
+      ]
+    },
+    {
+      "username": "staff1",
+      "email": "staff1@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Staff",
+      "lastName": "1",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "staff1",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "staff"
+      ]
+    },
+    {
+      "username": "staff2",
+      "email": "staff2@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Staff",
+      "lastName": "2",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "staff2",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "staff"
+      ]
+    },
+    {
+      "username": "staff3",
+      "email": "staff3@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Staff",
+      "lastName": "3",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "staff3",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "staff"
+      ]
+    },
+    {
+      "id": "5a1f0c2d-8e3b-4d6a-9f70-1b2c3d4e5f60",
+      "username": "courier1",
+      "email": "courier1@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Lea",
+      "lastName": "Martin",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "courier1",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "courier"
+      ]
+    },
+    {
+      "id": "5a1f0c2d-8e3b-4d6a-9f70-1b2c3d4e5f61",
+      "username": "courier2",
+      "email": "courier2@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Hugo",
+      "lastName": "Bernard",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "courier2",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "courier"
+      ]
+    },
+    {
+      "id": "5a1f0c2d-8e3b-4d6a-9f70-1b2c3d4e5f62",
+      "username": "courier3",
+      "email": "courier3@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Ines",
+      "lastName": "Petit",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "courier3",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "courier"
+      ]
+    },
+    {
+      "id": "5a1f0c2d-8e3b-4d6a-9f70-1b2c3d4e5f63",
+      "username": "courier4",
+      "email": "courier4@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Nora",
+      "lastName": "Robert",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "courier4",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "courier"
+      ]
+    },
+    {
+      "username": "admin1",
+      "email": "admin1@shop.test",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Admin",
+      "lastName": "1",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "admin1",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "admin"
+      ]
+    }
+  ]
+}

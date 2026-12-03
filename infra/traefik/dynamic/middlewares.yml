@@ -1,0 +1,13 @@
+# Middlewares used by the routers declared in docker-compose.yml (referenced as <name>@file).
+http:
+  middlewares:
+    # Saturation handling on order creation: 50 requests/s per client IP (burst 50), beyond that 429.
+    orders-ratelimit:
+      rateLimit:
+        average: 50
+        burst: 50
+    # Reads only: a GET that fails on one replica (connection error) is retried once on another.
+    get-retry:
+      retry:
+        attempts: 2
+        initialInterval: 100ms

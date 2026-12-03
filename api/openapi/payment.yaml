@@ -1,0 +1,119 @@
+openapi: 3.1.0
+info:
+  title: Payment Service API
+  version: 1.0.0
+  description: |
+    Charges and refunds with the (simulated) payment provider. Common rules are described in order.yaml.
+    The service works from events: OrderCreated triggers a charge, OrderCancelled triggers a refund when a charge
+    succeeded (a charge that succeeds after the order was cancelled is refunded immediately).
+    Calls to the provider: timeout 5 s, 3 attempts (retries after 1 s and 2 s) with the same Idempotency-Key.
+    The HTTP API is read-only.
+servers:
+  - url: https://shop.localhost
+security:
+  - bearerAuth: []
+tags:
+  - name: payments
+  - name: internal
+paths:
+  /api/v1/payments:
+    get:
+      tags: [payments]
+      operationId: listPaymentsForOrder
+      summary: Charges and refunds of one order
+      description: Roles owner customer (customerId recorded from OrderCreated), admin. Unknown order or outside scope gives 404.
+      x-roles: [customer, admin]
+      parameters:
+        - name: orderId
+          in: query
+          required: true
+          schema: { type: string, format: uuid }
+        - name: X-Correlation-Id
+          in: header
+          required: false
+          schema: { type: string, maxLength: 64 }
+      responses:
+        '200':
+          description: Transactions of the order, oldest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/Transaction' }
+              example:
+                items:
+                  - transactionId: 0d4c9a1e-6b2f-4f3a-9e7d-1c2b3a4d5e6f
+                    orderId: 8b0f3c2e-5d1a-4e7b-9c3f-2a6d8e1b4f70
+                    type: CHARGE
+                    status: SUCCEEDED
+                    amountCents: 3998
+                    currency: EUR
+                    attempts: 1
+                    createdAt: '2026-12-01T10:15:01Z'
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+  /health/live:
+    get:
+      tags: [internal]
+      operationId: live
+      security: []
+      responses:
+        '200': { description: Process is alive }
+  /health/ready:
+    get:
+      tags: [internal]
+      operationId: ready
+      security: []
+      responses:
+        '200': { description: Database and broker reachable }
+        '503': { description: Not ready }
+  /metrics:
+    get:
+      tags: [internal]
+      operationId: metrics
+      security: []
+      responses:
+        '200':
+          description: Prometheus text format (includes compensations_total and refunds_total)
+          content:
+            text/plain: { schema: { type: string } }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  responses:
+    Error:
+      description: VALIDATION_ERROR (400), UNAUTHORIZED (401), FORBIDDEN (403), NOT_FOUND (404)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Transaction:
+      type: object
+      required: [transactionId, orderId, type, status, amountCents, currency, attempts, createdAt]
+      properties:
+        transactionId: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        type: { type: string, enum: [CHARGE, REFUND] }
+        status: { type: string, enum: [PENDING, SUCCEEDED, FAILED] }
+        amountCents: { type: integer, minimum: 0 }
+        currency: { type: string, const: EUR }
+        attempts: { type: integer, minimum: 1, maximum: 3 }
+        failureReason: { type: [string, 'null'], enum: [DECLINED, PROVIDER_UNAVAILABLE, null] }
+        createdAt: { type: string, format: date-time }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message, correlationId]
+          properties:
+            code: { type: string, enum: [VALIDATION_ERROR, UNAUTHORIZED, FORBIDDEN, NOT_FOUND] }
+            message: { type: string }
+            correlationId: { type: string }

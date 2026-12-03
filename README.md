@@ -1,125 +1,90 @@
-# Urban Online Clothing Store Platform
-> **Microservices Architecture Project 04: Order and Delivery Coordination**  
-> *Distributed workflows, cancellations, and state consistency*
+# Urban Clothing Store — Order & Delivery Coordination
+> Microservices course, Project 04: distributed workflows, cancellations and state consistency.
 
-[![Microservices](https://img.shields.io/badge/Architecture-Microservices-blue.svg)](#)
-[![Docker](https://img.shields.io/badge/Container-Docker%20Compose-2496ED.svg)](#)
-[![RabbitMQ](https://img.shields.io/badge/Broker-RabbitMQ-FF6600.svg)](#)
-[![IAM](https://img.shields.io/badge/Auth-Zitadel%20OIDC-black.svg)](#)
-[![OpenAPI](https://img.shields.io/badge/API-OpenAPI%203.0-85EA2D.svg)](#)
+A local clothing store sells online and delivers in its city with its own couriers. Customers order and pay online,
+staff accept and prepare the orders, a courier is assigned automatically and delivers. The platform coordinates order,
+stock, payment and delivery across independently deployable services, and stays consistent when steps race, fail or
+are repeated. Architecture document: `docs/architecture-v2.md` (snapshot of the Google Doc).
 
----
+## Group members
+| # | Role |
+|:--|:--|
+| 1 | Lead architect & order-service (state machine, compensations) |
+| 2 | catalog-service (stock, reservations) |
+| 3 | delivery-service (courier assignment, tracking) |
+| 4 | payment-service (simulator, refunds) |
+| 5 | Security & DevOps (Traefik, Keycloak, observability, CI, load tests) |
 
-## 👥 Group Members & Roles
-
-| Members | Role & Core Responsibilities |
-| :--- | :--- |
-| **1** | **Lead Architect & Order Service:** Saga Orchestrator, State Transitions, Compensations. |
-| **2** | **Catalog & Inventory Service:** Stock management, 10-minute hold TTL, Stock release. |
-| **3** | **Delivery & Logistics Service:** Courier dispatch, Optimistic locking, Telemetry. |
-| **4** | **Payment & External Integration:** Payment simulator, Automated refunds. |
-| **5** | **Security & DevOps:** Zitadel IAM (OIDC/RBAC), Traefik Load Balancer, Metrics & k6 tests. |
-
----
-
-## Project Overview
-
-This platform implements an on-demand, local fashion retail coordination system. Unlike postal parcel delivery, this platform enables fast local fulfillment ($\le 2$ hours) from physical city boutiques directly to customers through local couriers.
-
-### Key Architectural Capabilities:
-1. **Saga Orchestrator (Order Service):** Manages long-running transactions and executes compensating actions if payment fails or a customer cancels prior to courier pickup.
-2. **Concurrency Control:** Enforces optimistic locking to prevent race conditions (e.g., competing couriers claiming the same delivery mission, or cancellation colliding with pickup).
-3. **Database-per-Service:** Each microservice owns its isolated persistent storage; zero cross-service SQL joins.
-4. **Zitadel IAM:** Production-ready identity provider issuing OIDC/JWT tokens with Role-Based Access Control (`CUSTOMER`, `STAFF`, `COURIER`, `ADMIN`).
-5. **Traefik Ingress & Load Balancer:** Round-robin request distribution across scaled service replicas with health checks.
-6. **Informative Error Handling:** Standardized RFC-compliant error payloads with actionable resolution messages for clients.
-
----
-
-## Repository Structure
-
-```text
-micro-service/
-│
-├── README.md                      # Entry-point project documentation (this file)
-│
-├── docs/                          # Architecture Dossier & Schemas
-│   ├── Architecture_Dossier.pdf   # Complete Software Architecture Document
-│   ├── software_architecture_document.tex  # LaTeX source code
-│   └── software_architecture_document.md   # Markdown version
-│
-└── contracts/                     # Interface Specifications
-    └── openapi.yaml               # OpenAPI 3.0 specification for all microservices
-```
-
----
-
-## Interaction Architecture (Synchronous REST & Asynchronous Events)
-
+## Architecture
 ```mermaid
-flowchart TB
-    subgraph Clients["1. Clients"]
-        Customer["Customer App"]
-        Staff["Boutique Staff"]
-        Courier["Courier Mobile"]
-    end
-
-    subgraph Security["2. Identity Provider"]
-        Zitadel["Zitadel IAM (OIDC/RBAC)"]
-    end
-
-    subgraph Edge["3. Ingress & Load Balancer"]
-        Gateway["Kong Load Balancer & API gateway(:8080)"]
-    end
-
-    subgraph Mesh["4. Application Microservices"]
-        OrderSvc["Order Service (Saga)"]
-        InvSvc["Catalog & Inventory"]
-        DelivSvc["Delivery & Logistics"]
-        PaySvc["Payment Service"]
-    end
-
-    subgraph Events["5. Message Broker"]
-        RabbitMQ{{"RabbitMQ Topic Exchange"}}
-    end
-
-    Clients -->|Login / OIDC| Zitadel
-    Clients -->|Bearer JWT Requests| Gateway
-    Gateway --> Mesh
-
-    OrderSvc -.->|order.paid / order.cancelled| RabbitMQ
-    DelivSvc -.->|delivery.picked_up / completed| RabbitMQ
-    RabbitMQ -.-> Mesh
+flowchart LR
+    Client["Browser SPA / scripts"] -->|HTTPS| Traefik["Traefik v3<br/>TLS, routing, round robin,<br/>health checks, rate limit"]
+    Traefik --> Keycloak["Keycloak<br/>(OIDC, RS256 JWT)"]
+    Traefik --> Web["web (SPA)"]
+    Traefik --> Order["order-service ×2"]
+    Traefik --> Catalog["catalog-service"]
+    Traefik --> Payment["payment-service"]
+    Traefik --> Delivery["delivery-service ×2"]
+    Order -->|reserve stock, 2 s| Catalog
+    Payment -->|charge / refund| Sim["payment-simulator"]
+    Order & Catalog & Payment & Delivery --> PG[("PostgreSQL 16<br/>1 schema + role per service")]
+    Order & Payment & Delivery <-.->|outbox / events| MQ{{"RabbitMQ 4<br/>shop.events, retry, DLQ"}}
+    Catalog & Notification["notification-service"] <-.- MQ
+    Prom["Prometheus + Grafana"] -.->|scrape| Order & Catalog & Payment & Delivery & Notification & MQ & Traefik
 ```
 
----
+| Concern | Choice |
+|---|---|
+| Entry point | Traefik v3: TLS, routing, round robin over replicas (Docker provider), health checks, rate limit on order creation, retry on reads |
+| Identity and access | Keycloak (OIDC, Authorization Code + PKCE); every service validates the JWT (JWKS, issuer, audience, expiry) and checks role and scope |
+| Services | Node.js 24, TypeScript, Fastify 5; shared code in `libs/common` |
+| Coordination | Event choreography; order-service is the only owner of the order state (ADR-01) |
+| Data | PostgreSQL 16, one schema and one role per service (ADR-02); optimistic concurrency on transitions (ADR-03) |
+| Messaging | RabbitMQ 4: topic exchange, one queue per consumer, retry queue, DLQ, transactional outbox, dedup by eventId (ADR-04) |
+| Observability | Prometheus + Grafana (dashboard, alerts), JSON logs with `correlationId` |
+| Recovery | `restart: unless-stopped`, autoheal for unhealthy containers, daily database dump |
+| CI/CD | GitHub Actions → GHCR → `scripts/deploy.sh`; rolling update/rollback with `scripts/update.sh` |
 
-## API Contracts (OpenAPI 3.0)
+## Repository
+```text
+services/<name>/          order, catalog, payment, delivery, notification services + payment-simulator
+libs/common/              shared code: JWT auth, HTTP conventions, metrics, RabbitMQ (outbox, consumer, DLQ)
+web/                      demo SPA (Vite + TypeScript + oidc-client-ts), served by nginx
+api/                      contracts: OpenAPI 3.1 per service, AsyncAPI 3.0 for the events, curl examples
+keycloak/                 realm export (roles, clients, 20 test users)
+infra/                    PostgreSQL init, Traefik TLS, Prometheus (scrape, alerts), Grafana (dashboard), RabbitMQ
+scripts/                  deploy, smoke test, rolling update, backup/restore, certificates
+tests/experiments/        the five experiments (k6, Python), expected outcomes, results
+docs/                     brief, architecture document V2, operations guide
+diagrams/                 architecture diagrams (draw.io)
+Dockerfile                shared image of the Node.js services
+docker-compose.yml        full stack (+ docker-compose.letsencrypt.yml for a public VM)
+```
+Each folder has a README describing its content and status.
 
-All REST contracts are documented in [`contracts/openapi.yaml`](./contracts/openapi.yaml).
+## Run
+Prerequisites: a Linux host with Docker Engine 24+ (Compose v2.20+), git, curl, jq, openssl; 4 vCPU, 8 GB RAM.
+```bash
+cp .env.example .env && nano .env        # SHOP_HOSTNAME (e.g. shop.<ip>.sslip.io on a VM), passwords
+scripts/deploy.sh --build                 # build, start, wait until healthy (about 2 minutes)
+scripts/smoke-test.sh                     # end-to-end check
+```
+Then open `https://<SHOP_HOSTNAME>/` (test users: `customer1`, `staff1`, `courier1`, `admin1`, password = username)
+and `https://grafana.<SHOP_HOSTNAME>/`. Operations (logs, metrics, scaling, stop vs reset, backups, update and
+rollback): **`docs/operations.md`**. Demo (links, accounts, logs, what to show): **`docs/demo-guide.md`**. Experiments: `tests/experiments/README.md`. Differences from the V2 document: `docs/implementation-notes.md`. University server: `docs/operations.md` §2. API examples: `api/README.md`.
 
-To view the interactive Swagger UI locally:
-1. Open [editor.swagger.io](https://editor.swagger.io/).
-2. Import `contracts/openapi.yaml`.
-3. Test endpoints with sample JSON payloads, authentication headers, and simulated `409 Conflict` errors.
+Local checks without Docker (as in CI):
+```bash
+(cd libs/common && npm ci && npm run build && npm test)
+for s in services/*/; do (cd "$s" && npm ci && npx tsc --noEmit && npm test --if-present); done
+(cd web && npm ci && npm run build)
+docker compose config -q
+```
 
----
-
-## Planned Validation & Experiments
-
-| Experiment | Target Scenario | Tool / Method |
-| :--- | :--- | :--- |
-| **1. Concurrent Transitions** | 50 concurrent couriers accepting the same delivery + concurrent customer cancel. | Python / k6 scripts |
-| **2. Load & Replication** | 1 instance vs. 3 replicas under 1,000 requests. Verify kong Round-Robin. |
-| **3. Step Failure & Recovery** | Kill `payment-service` mid-saga. Verify RabbitMQ DLQ retry and automatic recovery. | Docker Chaos |
-| **4. RBAC Verification** | Unauthorized role attempts (e.g. Courier creating orders, Customer claiming deliveries). | Postman / Newman |
-| **5. Rolling Update** | Zero-downtime update between service v1 and v2 with instant rollback. | Docker rolling update |
-
-
-## Route Plan
-
-1. The first step is to create the docker compose so that everyone can work simultaneously
-2. Create all the backend function
-3. Then we should make a small interface on each services to be able to use them correctly
-4. After that we will try to put in place solutions to keep the services going even during a failure scenario
-5. And finally, we will try to overload the services to see if our load balancer is working properly
+## Status
+All seven iterations of the roadmap are implemented: services and contracts, PostgreSQL and RabbitMQ workflow,
+Keycloak authentication and role checks, observability and automatic recovery, demo SPA, TLS, CI, scripted deployment,
+rolling update and the experiment scripts. Verified: type checks, unit tests (state machine, JWT validation,
+HTTP conventions, notifications), the full stack in Docker (all containers healthy, `scripts/smoke-test.sh` 28/28,
+browser login through Keycloak with PKCE, experiment 4 RBAC 10/10, automatic recovery after lost broker connections).
+Still to run on the target server: experiments 1, 2, 3 and 5, whose measurements go to the validation report.

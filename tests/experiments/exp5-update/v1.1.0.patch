@@ -1,0 +1,76 @@
+diff --git a/services/order-service/src/routes/orders.ts b/services/order-service/src/routes/orders.ts
+--- a/services/order-service/src/routes/orders.ts
++++ b/services/order-service/src/routes/orders.ts
+@@ -34,6 +34,7 @@
+   request_hash: string | null;
+   created_at: Date;
+   updated_at: Date;
++  estimated_ready_at: Date | null;
+ }
+ 
+ /* ------------------------------------------------------------------ */
+@@ -183,6 +184,7 @@
+       ...(h.reason ? { reason: h.reason } : {}),
+     })),
+     updatedAt: row.updated_at.toISOString(),
++    ...(row.estimated_ready_at ? { estimatedReadyAt: row.estimated_ready_at.toISOString() } : {}),
+   };
+ }
+ 
+@@ -238,7 +240,8 @@
+     const { rowCount } = await client.query(
+       `UPDATE orders
+           SET state = $1, version = version + 1, updated_at = now(),
+-              cancellation_reason = COALESCE($5, cancellation_reason)
++              cancellation_reason = COALESCE($5, cancellation_reason),
++              estimated_ready_at = CASE WHEN $1 = 'ACCEPTED' THEN now() + interval '30 minutes' ELSE estimated_ready_at END
+         WHERE id = $2 AND state = $3 AND version = $4`,
+       [result.nextState, orderId, current.state, current.version, reason],
+     );
+diff --git a/services/order-service/src/types.ts b/services/order-service/src/types.ts
+--- a/services/order-service/src/types.ts
++++ b/services/order-service/src/types.ts
+@@ -80,6 +80,8 @@
+   cancellationReason: CancellationReason | null;
+   history: HistoryEntry[];
+   updatedAt: string;
++  /** v1.1.0: set when the staff accepts the order (acceptance + 30 min). */
++  estimatedReadyAt?: string;
+ }
+ 
+ /** Paginated list response. */
+diff --git a/services/order-service/package.json b/services/order-service/package.json
+--- a/services/order-service/package.json
++++ b/services/order-service/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "order-service",
+-  "version": "0.1.0",
++  "version": "1.1.0",
+   "private": true,
+   "type": "module",
+   "scripts": {
+diff --git a/api/openapi/order.yaml b/api/openapi/order.yaml
+--- a/api/openapi/order.yaml
++++ b/api/openapi/order.yaml
+@@ -393,6 +393,7 @@
+               type: array
+               items: { $ref: '#/components/schemas/HistoryEntry' }
+             updatedAt: { type: string, format: date-time }
++            estimatedReadyAt: { type: string, format: date-time, description: 'Since v1.1.0: acceptance time + 30 min (absent before acceptance)' }
+     OrderPage:
+       type: object
+       required: [items, page, size, totalItems]
+diff --git a/services/order-service/migrations/20261210000000_estimated-ready-at.sql b/services/order-service/migrations/20261210000000_estimated-ready-at.sql
+new file mode 100644
+--- /dev/null
++++ b/services/order-service/migrations/20261210000000_estimated-ready-at.sql
+@@ -0,0 +1,8 @@
++-- Up Migration
++
++-- v1.1.0 (experiment 5): additive and nullable, so v1.0.0 keeps working on this schema (rollback without restore).
++ALTER TABLE orders ADD COLUMN estimated_ready_at TIMESTAMPTZ;
++
++-- Down Migration
++
++ALTER TABLE orders DROP COLUMN IF EXISTS estimated_ready_at;
