@@ -96,6 +96,8 @@ services:
       KC_HTTP_ENABLED: "true"            # TLS ends at Traefik
       KC_PROXY_HEADERS: xforwarded
       KC_HEALTH_ENABLED: "true"
+      # Keycloak's default heap is 70 % of the host RAM: cap it so the stack fits on a 4 GB server.
+      JAVA_OPTS_KC_HEAP: "-Xms256m -Xmx512m"
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
       # Read by the ${SHOP_HOSTNAME} placeholders of realm-export.json (redirect URIs of the SPA client).
@@ -393,6 +395,7 @@ services:
       interval: 10s
       timeout: 3s
       retries: 3
+      start_period: 300s   # first start runs a few hundred SQLite migrations (about 3 min on a small server)
     labels:
       traefik.enable: "true"
       traefik.docker.network: shop_ops
