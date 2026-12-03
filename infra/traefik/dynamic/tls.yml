@@ -1,0 +1,13 @@
+# TLS at Traefik (file provider, with middlewares.yml). The certificate comes from scripts/certs.sh (mkcert, or self-signed with openssl)
+# and covers <SHOP_HOSTNAME>, auth.<SHOP_HOSTNAME> and grafana.<SHOP_HOSTNAME>. Without it Traefik serves its own
+# self-signed default certificate. On a public VM, docker-compose.letsencrypt.yml uses Let's Encrypt instead.
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: /certs/cert.pem
+        keyFile: /certs/key.pem
+  options:
+    default:
+      minVersion: VersionTLS12
+      sniStrict: false

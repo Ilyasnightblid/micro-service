@@ -1,0 +1,35 @@
+# Override for a VM with a public IP: Let's Encrypt certificates (HTTP-01 challenge on port 80) instead of
+# infra/certs. Requires ACME_EMAIL in .env and DNS names that resolve to the VM, e.g. SHOP_HOSTNAME=shop.203-0-113-10.sslip.io
+# (sslip.io resolves <anything>.203-0-113-10.sslip.io to 203.0.113.10, so auth.* and grafana.* work too).
+#   docker compose -f docker-compose.yml -f docker-compose.letsencrypt.yml up -d
+# scripts/deploy.sh adds this file automatically when ACME_EMAIL is set.
+services:
+  traefik:
+    command:
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=shop_backend
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --entrypoints.web.address=:80
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.websecure.http.tls=true
+      - --entrypoints.websecure.http.tls.certresolver=letsencrypt   # one certificate per router Host()
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?set ACME_EMAIL in .env}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+      - --entrypoints.metrics.address=:8082
+      - --metrics.prometheus=true
+      - --metrics.prometheus.entrypoint=metrics
+      - --api.dashboard=true
+      - --api.insecure=true
+      - --ping=true
+      - --accesslog=true
+      - --accesslog.format=json
+      - --log.format=json
+    volumes:
+      - letsencrypt:/letsencrypt
+
+volumes:
+  letsencrypt:

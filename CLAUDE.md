@@ -85,16 +85,22 @@ creation. `X-Correlation-Id` reused if valid (≤64 chars, `[\w.-]`), else gener
 
 ## Commands
 ```bash
-cd services/<svc> && npm install && npx tsc --noEmit   # local static check
-docker compose config -q                              # validate compose (no daemon needed)
-docker compose up -d --build                          # on the server only
+(cd libs/common && npm install && npm run build && npm test)   # build the shared library first
+cd services/<svc> && npm install && npx tsc --noEmit && npm test --if-present   # local static check + unit tests
+(cd web && npm install && npm run build)                        # SPA type check + build
+docker compose config -q                                        # validate compose (no daemon needed)
+scripts/deploy.sh --build && scripts/smoke-test.sh              # on the server only (docs/operations.md)
 ```
+Shared code (JWT, HTTP conventions, metrics, RabbitMQ outbox/consumer) lives in `libs/common`: services must not
+depend on `amqplib` or `prom-client` directly. Role checks use `requireRole` with the contract's `x-roles`.
 
 ## Roadmap
-1. ✅ Skeleton: Traefik + 5 services, health checks, restart, round-robin, correlation id (to verify on server)
-2. PostgreSQL (`infra/postgres`: schemas + roles) + order-service state machine and HTTP API
-3. RabbitMQ + outbox/consumers + business logic of payment, catalog, delivery, notification + payment-simulator
-4. Keycloak + `libs/common` (JWT, roles, ownership)
-5. Prometheus/Grafana + business metrics + autoheal
-6. Demo SPA
-7. CI → GHCR, TLS + sslip.io, deploy script, update/rollback, k6 experiments
+1. ✅ Skeleton: Traefik + 5 services, health checks, restart, round-robin, correlation id
+2. ✅ PostgreSQL (`infra/postgres`: schemas + roles) + order-service state machine and HTTP API
+3. ✅ RabbitMQ + outbox/consumers + business logic of payment, catalog, delivery, notification + payment-simulator
+4. ✅ Keycloak + `libs/common` (JWT, roles, ownership)
+5. ✅ Prometheus/Grafana + business metrics + autoheal
+6. ✅ Demo SPA (`web/`)
+7. ✅ CI → GHCR, TLS + sslip.io, deploy script, update/rollback, k6 experiments (`tests/experiments/`)
+Next: run the stack and the experiments on the server, write the validation report, update the Google Doc
+(document V3: differences listed in `docs/operations.md` and the service READMEs).

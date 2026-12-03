@@ -1,81 +1,90 @@
-# Urban Online Clothing Store — Order & Delivery Coordination
+# Urban Clothing Store — Order & Delivery Coordination
 > Microservices course, Project 04: distributed workflows, cancellations and state consistency.
 
-Local boutiques sell garments online; staff prepare orders, local couriers deliver within 2 hours.
-The platform coordinates order, stock, payment and delivery across independently deployable services.
+A local clothing store sells online and delivers in its city with its own couriers. Customers order and pay online,
+staff accept and prepare the orders, a courier is assigned automatically and delivers. The platform coordinates order,
+stock, payment and delivery across independently deployable services, and stays consistent when steps race, fail or
+are repeated. Architecture document: `docs/architecture-v2.md` (snapshot of the Google Doc).
 
 ## Group members
 | # | Role |
 |:--|:--|
-| 1 | Lead architect & order-service (state machine, saga, compensations) |
+| 1 | Lead architect & order-service (state machine, compensations) |
 | 2 | catalog-service (stock, reservations) |
 | 3 | delivery-service (courier assignment, tracking) |
 | 4 | payment-service (simulator, refunds) |
 | 5 | Security & DevOps (Traefik, Keycloak, observability, CI, load tests) |
 
-## Architecture (target)
+## Architecture
 ```mermaid
 flowchart LR
-    Client["Web SPA / scripts"] -->|HTTPS| Traefik["Traefik v3 (entry point)"]
-    Client -->|OIDC login| Traefik
-    Traefik --> Keycloak["Keycloak (IAM)"]
+    Client["Browser SPA / scripts"] -->|HTTPS| Traefik["Traefik v3<br/>TLS, routing, round robin,<br/>health checks, rate limit"]
+    Traefik --> Keycloak["Keycloak<br/>(OIDC, RS256 JWT)"]
+    Traefik --> Web["web (SPA)"]
     Traefik --> Order["order-service ×2"]
     Traefik --> Catalog["catalog-service"]
     Traefik --> Payment["payment-service"]
-    Traefik --> Delivery["delivery-service"]
-    Order -->|reserve stock, sync| Catalog
-    Order & Catalog & Payment & Delivery --> PG[("PostgreSQL 16<br/>1 schema per service")]
-    Order & Payment & Delivery <-.->|events| MQ{{"RabbitMQ 4"}}
+    Traefik --> Delivery["delivery-service ×2"]
+    Order -->|reserve stock, 2 s| Catalog
+    Payment -->|charge / refund| Sim["payment-simulator"]
+    Order & Catalog & Payment & Delivery --> PG[("PostgreSQL 16<br/>1 schema + role per service")]
+    Order & Payment & Delivery <-.->|outbox / events| MQ{{"RabbitMQ 4<br/>shop.events, retry, DLQ"}}
     Catalog & Notification["notification-service"] <-.- MQ
+    Prom["Prometheus + Grafana"] -.->|scrape| Order & Catalog & Payment & Delivery & Notification & MQ & Traefik
 ```
 
 | Concern | Choice |
 |---|---|
-| Entry point / LB | Traefik v3: routing, round-robin, health checks; replicas found through the Docker provider |
-| Identity | Keycloak (OIDC), JWT validated in each service |
-| Services | Node.js 24 · TypeScript · Fastify |
-| Data | PostgreSQL 16, one schema + role per service |
-| Messaging | RabbitMQ 4.x (topic exchange, DLQ, idempotent consumers) |
-| Observability | Prometheus + Grafana, JSON logs with `correlationId` |
-| Deployment | Docker Compose on the university server |
+| Entry point | Traefik v3: TLS, routing, round robin over replicas (Docker provider), health checks, rate limit on order creation, retry on reads |
+| Identity and access | Keycloak (OIDC, Authorization Code + PKCE); every service validates the JWT (JWKS, issuer, audience, expiry) and checks role and scope |
+| Services | Node.js 24, TypeScript, Fastify 5; shared code in `libs/common` |
+| Coordination | Event choreography; order-service is the only owner of the order state (ADR-01) |
+| Data | PostgreSQL 16, one schema and one role per service (ADR-02); optimistic concurrency on transitions (ADR-03) |
+| Messaging | RabbitMQ 4: topic exchange, one queue per consumer, retry queue, DLQ, transactional outbox, dedup by eventId (ADR-04) |
+| Observability | Prometheus + Grafana (dashboard, alerts), JSON logs with `correlationId` |
+| Recovery | `restart: unless-stopped`, autoheal for unhealthy containers, daily database dump |
+| CI/CD | GitHub Actions → GHCR → `scripts/deploy.sh`; rolling update/rollback with `scripts/update.sh` |
 
 ## Repository
 ```text
-services/<name>-service/   one folder per service (src, package.json, README)
-api/                       API and message contracts (OpenAPI 3.1, AsyncAPI 3.0): the reference
-diagrams/                  architecture diagrams (draw.io)
-docs/                      project brief, submission instructions, architecture document V2 (snapshot)
-CLAUDE.md                  instructions for Claude Code (root + one per service)
-Dockerfile                 shared image for all Node.js services
-docker-compose.yml         full stack
+services/<name>/          order, catalog, payment, delivery, notification services + payment-simulator
+libs/common/              shared code: JWT auth, HTTP conventions, metrics, RabbitMQ (outbox, consumer, DLQ)
+web/                      demo SPA (Vite + TypeScript + oidc-client-ts), served by nginx
+api/                      contracts: OpenAPI 3.1 per service, AsyncAPI 3.0 for the events, curl examples
+keycloak/                 realm export (roles, clients, 20 test users)
+infra/                    PostgreSQL init, Traefik TLS, Prometheus (scrape, alerts), Grafana (dashboard), RabbitMQ
+scripts/                  deploy, smoke test, rolling update, backup/restore, certificates
+tests/experiments/        the five experiments (k6, Python), expected outcomes, results
+docs/                     brief, architecture document V2, operations guide
+diagrams/                 architecture diagrams (draw.io)
+Dockerfile                shared image of the Node.js services
+docker-compose.yml        full stack (+ docker-compose.letsencrypt.yml for a public VM)
 ```
-Each folder has its own README describing its responsibility and current status.
+Each folder has a README describing its content and status.
+
+## Run
+Prerequisites: a Linux host with Docker Engine 24+ (Compose v2.20+), git, curl, jq, openssl; 4 vCPU, 8 GB RAM.
+```bash
+cp .env.example .env && nano .env        # SHOP_HOSTNAME (e.g. shop.<ip>.sslip.io on a VM), passwords
+scripts/deploy.sh --build                 # build, start, wait until healthy (about 2 minutes)
+scripts/smoke-test.sh                     # end-to-end check
+```
+Then open `https://<SHOP_HOSTNAME>/` (test users: `customer1`, `staff1`, `courier1`, `admin1`, password = username)
+and `https://grafana.<SHOP_HOSTNAME>/`. Operations (logs, metrics, scaling, stop vs reset, backups, update and
+rollback): **`docs/operations.md`**. Demo (links, accounts, logs, what to show): **`docs/demo-guide.md`**. Experiments: `tests/experiments/README.md`. Differences from the V2 document: `docs/implementation-notes.md`. University server: `docs/operations.md` §2. API examples: `api/README.md`.
+
+Local checks without Docker (as in CI):
+```bash
+(cd libs/common && npm ci && npm run build && npm test)
+for s in services/*/; do (cd "$s" && npm ci && npx tsc --noEmit && npm test --if-present); done
+(cd web && npm ci && npm run build)
+docker compose config -q
+```
 
 ## Status
-**Iteration 1 — skeleton**: Traefik routes to 5 services with health checks, automatic restart and round-robin.
-Every response carries `X-Correlation-Id` (taken from the request, or generated by the service).
-Database, broker, authentication and business logic come in the next iterations.
-
-## Run (on the server)
-Prerequisites: Docker Engine 24+ with Compose v2.
-```bash
-cp .env.example .env
-docker compose up -d --build
-docker compose ps                                  # all services "healthy"
-
-curl -i localhost:8000/api/v1/orders               # 200 {"items":[]} + X-Correlation-Id + X-Instance
-curl -i localhost:8000/api/v1/items
-curl -i localhost:8000/api/v1/payments
-curl -i localhost:8000/api/v1/deliveries
-curl -i localhost:8000/api/v1/unknown              # 404 from Traefik
-curl -si -H 'X-Correlation-Id: demo-1' localhost:8000/api/v1/orders | grep -i correlation   # demo-1 echoed
-```
-Load balancing and automatic restart:
-```bash
-docker compose up -d --scale order-service=2
-for i in $(seq 6); do curl -si localhost:8000/api/v1/orders | grep -i x-instance; done   # alternates
-docker compose exec order-service kill 1          # process stops → restarted by Docker
-docker compose ps order-service
-curl -s localhost:8080/api/http/services/order@docker   # Traefik's view: serverStatus of each replica (server only)
-```
-Stop: `docker compose down` (keeps data) · reset: `docker compose down -v` (destroys volumes).
+All seven iterations of the roadmap are implemented: services and contracts, PostgreSQL and RabbitMQ workflow,
+Keycloak authentication and role checks, observability and automatic recovery, demo SPA, TLS, CI, scripted deployment,
+rolling update and the experiment scripts. Verified: type checks, unit tests (state machine, JWT validation,
+HTTP conventions, notifications), the full stack in Docker (all containers healthy, `scripts/smoke-test.sh` 28/28,
+browser login through Keycloak with PKCE, experiment 4 RBAC 10/10, automatic recovery after lost broker connections).
+Still to run on the target server: experiments 1, 2, 3 and 5, whose measurements go to the validation report.
